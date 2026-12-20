@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.production.example
+backend/venv/
+backend/__pycache__/
+backend/**/*.py[cod]
+backend/*.sqlite3
+backend/staticfiles/
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.*
+/mds/
+**/__pycache__/
+frontend/playwright-report/
+frontend/test-results/
+*.zip
