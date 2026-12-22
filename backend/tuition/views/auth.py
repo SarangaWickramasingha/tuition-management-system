@@ -9,6 +9,12 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from tuition.permissions import access_for
+
+
+def _identity(user):
+    return {"id": user.pk, "username": user.get_username(), **access_for(user)}
+
 
 @ensure_csrf_cookie
 @require_GET
@@ -34,7 +40,7 @@ class SessionLoginView(APIView):
         if not user.is_active:
             return Response({"detail": "This account is inactive."}, status=403)
         login(request, user)
-        return Response({"id": user.pk, "username": user.get_username(), "csrfToken": get_token(request)})
+        return Response({**_identity(user), "csrfToken": get_token(request)})
 
 
 @csrf_protect
@@ -48,4 +54,4 @@ def session_logout(request):
 def session_user(request):
     if not request.user.is_authenticated:
         return JsonResponse({"detail": "Authentication required."}, status=401)
-    return JsonResponse({"id": request.user.pk, "username": request.user.get_username()})
+    return JsonResponse(_identity(request.user))

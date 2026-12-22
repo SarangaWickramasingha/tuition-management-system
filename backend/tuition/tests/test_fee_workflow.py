@@ -1,11 +1,23 @@
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.test import override_settings
 from django.utils import timezone
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from tuition.models import Class, FeeRecord, Student, Teacher
+
+
+def set_up_clients(self):
+    users = get_user_model().objects
+    office = users.create_user(username="office")
+    office.groups.add(Group.objects.get_or_create(name="Office")[0])
+    self.client.force_authenticate(office)
+    admin = users.create_user(username="report_admin", is_staff=True)
+    admin.groups.add(Group.objects.get_or_create(name="Administrators")[0])
+    self.report_client = APIClient()
+    self.report_client.force_authenticate(admin)
 
 
 @override_settings(
@@ -14,7 +26,7 @@ from tuition.models import Class, FeeRecord, Student, Teacher
 )
 class FeeWorkflowTests(APITestCase):
     def setUp(self):
-        self.client.force_authenticate(get_user_model().objects.create_user("office"))
+        set_up_clients(self)
         self.teacher = Teacher.objects.create(
             name="Test Teacher", email="teacher@example.com", phone="0770000001", subject="Maths",
         )
@@ -54,7 +66,7 @@ class FeeWorkflowTests(APITestCase):
     def test_payout_counts_each_payment_once_even_when_amounts_match(self):
         for count, student in enumerate(self.students, start=1):
             self.create_fee(student=student.pk, status="Paid")
-            summary = self.client.get("/api/fees/teacher-summary/", self.period).data
+            summary = self.report_client.get("/api/fees/teacher-summary/", self.period).data
             self.assertEqual(summary["classes"][0]["enrolled_students"], 2)
             for row in [summary["totals"], summary["teachers"][0], summary["classes"][0]]:
                 self.assertEqual(row["total_collected"], 3000 * count)
@@ -76,13 +88,13 @@ class FeeWorkflowTests(APITestCase):
         self.assertEqual(tracker[0]["paid_date"], "2025-04-10")
         self.assertEqual(self.dashboard()["paid_amount"], Decimal("2100.75"))
         self.assertEqual(self.dashboard()["unpaid_fees_count"], 0)
-        summary = self.client.get("/api/fees/teacher-summary/", self.period).data
+        summary = self.report_client.get("/api/fees/teacher-summary/", self.period).data
         self.assertEqual(summary["totals"]["total_collected"], Decimal("2100.75"))
 
     def test_teacher_summary_excludes_unpaid_and_other_periods(self):
         self.create_fee()
         self.create_fee(student=self.students[1].pk, status="Paid", year=self.period["year"] - 1)
-        summary = self.client.get("/api/fees/teacher-summary/", self.period).data
+        summary = self.report_client.get("/api/fees/teacher-summary/", self.period).data
         self.assertEqual(summary["totals"]["total_collected"], 0)
         self.assertEqual(self.dashboard()["paid_amount"], 3000)
         self.assertEqual(self.dashboard()["unpaid_amount"], 3000)
