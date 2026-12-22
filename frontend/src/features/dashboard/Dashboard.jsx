@@ -1,0 +1,60 @@
+import { useNavigate } from 'react-router-dom'
+import { api } from '../../api'
+import { ActionLink, EmptyState, ErrorNotice, PageHeading, StatusBadge, Table } from '../../components/Common'
+import { ConfirmPayment } from '../fees/FeeDialogs'
+import { useLoad } from '../../hooks/useLoad'
+import { amountLabel, billing, money } from '../../utils/formatters'
+import { useState } from 'react'
+import Schedule from './Schedule'
+
+export default function Dashboard({ notify }) {
+  const navigate = useNavigate()
+  const { data, error, busy, run } = useLoad(api.dashboard)
+  const classes = useLoad(api.classes)
+  const [pendingFee, setPendingFee] = useState(null)
+  const ratio = data?.total_fees_count ? Math.round(data.paid_fees_count / data.total_fees_count * 100) : 0
+
+  function paymentSaved() {
+    setPendingFee(null)
+    notify('Payment recorded')
+    run()
+  }
+
+  return <>
+    <PageHeading title="Office overview" description={new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} action="Open fee tracker" onAction={() => navigate('/fees')} />
+    {error ? <ErrorNotice error={error} onRetry={run} /> : busy || !data ? <EmptyState>Loading dashboard…</EmptyState> : <>
+      <div className="stat-grid">
+        {[['Students', data.total_students], ['Teachers', data.total_teachers], ['Classes', data.total_classes], ['Unpaid fees', data.unpaid_fees_count]].map(([label, value]) =>
+          <article className="stat-card" key={label}><span>{label}</span><strong>{value}</strong></article>)}
+      </div>
+      <section className="collection-card">
+        <div>
+          <h2>Fee collection</h2>
+          <p>{data.paid_fees_count} of {data.total_fees_count} recorded fees paid{data.total_fees_count > 0 && ` (${ratio}%)`}</p>
+        </div>
+        <div className="collection-data">
+          <div><strong>{money(data.paid_amount)} paid</strong><strong>{money(data.unpaid_amount)} outstanding</strong></div>
+          <div className="progress"><span style={{ width: `${ratio}%` }} /></div>
+        </div>
+      </section>
+    </>}
+    {classes.error ? <ErrorNotice error={classes.error} onRetry={classes.run} /> : <Schedule classes={classes.data} busy={classes.busy} />}
+    {!busy && !error && data && <>
+      <div className="section-title fee-total">
+        <h2>Unpaid fees ({data.unpaid_fees_count})</h2>
+        <ActionLink onClick={() => navigate('/fees?status=Unpaid')}>Review unpaid fees</ActionLink>
+      </div>
+      {data.unpaid_fees.length
+        ? <Table headers={['Student', 'Class', 'Billing period', 'Amount (LKR)', 'Status', 'Action']}>
+          {data.unpaid_fees.map(fee => <tr key={fee.id}>
+            <td className="strong">{fee.student_name}</td><td>{fee.class_name}</td><td>{billing(fee)}</td>
+            <td className="strong">{amountLabel(fee.amount)}</td>
+            <td><StatusBadge status={fee.status} /></td>
+            <td><ActionLink onClick={() => setPendingFee(fee)}>Mark paid</ActionLink></td>
+          </tr>)}
+        </Table>
+        : <EmptyState>No recorded fees are outstanding.</EmptyState>}
+    </>}
+    {pendingFee && <ConfirmPayment fee={pendingFee} onSaved={paymentSaved} onClose={() => setPendingFee(null)} />}
+  </>
+}
