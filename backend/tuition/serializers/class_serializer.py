@@ -37,4 +37,10 @@ class ClassSerializer(serializers.ModelSerializer):
         end = attrs.get("end_time", getattr(self.instance, "end_time", None))
         if end and start and end <= start:
             raise serializers.ValidationError({"end_time": "End time must be later than start time."})
+
+        grade = attrs.get("grade", getattr(self.instance, "grade", None))
+        if self.instance and grade != self.instance.grade:
+            conflict = self.instance.students.exclude(grade=grade).order_by("full_name").values_list("full_name", flat=True).first()
+            if conflict:
+                raise serializers.ValidationError({"grade": f"Cannot change class grade while {conflict} is enrolled in a different grade."})
         return attrs
