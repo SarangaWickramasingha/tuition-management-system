@@ -6,7 +6,7 @@ from .views import (ClassViewSet, DashboardStatsView, FeeRecordViewSet, StudentV
                     ChangeCredentialsView, SettingsExportView, DatabaseBackupView)
 
 router = DefaultRouter()
-router.register("teachers", TeacherViewSet)
+router.register("teachers", TeacherViewSet, basename="teacher")
 router.register("classes", ClassViewSet, basename="class")
 router.register("students", StudentViewSet, basename="student")
 router.register("fees", FeeRecordViewSet, basename="fee")
