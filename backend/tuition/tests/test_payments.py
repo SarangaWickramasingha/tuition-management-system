@@ -1,0 +1,60 @@
+from decimal import Decimal
+
+from django.contrib.auth import get_user_model
+from django.test import override_settings
+from rest_framework.test import APITestCase
+
+from tuition.models import Class, FeeRecord, Student, Teacher
+
+
+@override_settings(
+    SECURE_SSL_REDIRECT=False,
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class ChargeCreationTests(APITestCase):
+    def setUp(self):
+        self.client.force_authenticate(get_user_model().objects.create_user("office"))
+        teacher = Teacher.objects.create(
+            name="Teacher", email="teacher@example.test", phone="0770000001", subject="Maths",
+        )
+        self.course = Class.objects.create(
+            class_name="Maths", grade="Grade 10", day_of_week="Monday",
+            time="15:00", monthly_fee="3000.00", teacher=teacher,
+        )
+        self.student = Student.objects.create(
+            student_id="ST07", full_name="Student Test", grade="Grade 10", parent_phone="0770000002",
+        )
+        self.student.classes.add(self.course)
+        self.payload = {
+            "student": self.student.pk, "tuition_class": self.course.pk,
+            "month": 12, "year": 2026, "amount": "2750.50", "status": "Unpaid",
+        }
+
+    def test_create_keeps_submitted_amount_after_class_price_change(self):
+        response = self.client.post("/api/fees/", self.payload, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.course.monthly_fee = Decimal("3500.00")
+        self.course.save(update_fields=("monthly_fee",))
+        fee = FeeRecord.objects.get(pk=response.data["id"])
+        self.assertEqual(fee.amount, Decimal("2750.50"))
+        self.assertEqual(fee.status, FeeRecord.Status.UNPAID)
+
+    def test_duplicate_billing_key_returns_400_and_keeps_single_row(self):
+        first = self.client.post("/api/fees/", self.payload, format="json")
+        duplicate = self.client.post("/api/fees/", self.payload, format="json")
+        self.assertEqual(first.status_code, 201, first.data)
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertIn("non_field_errors", duplicate.data)
+        self.assertEqual(FeeRecord.objects.count(), 1)
+
+    def test_new_charge_requires_current_enrollment(self):
+        self.student.classes.clear()
+        response = self.client.post("/api/fees/", self.payload, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("tuition_class", response.data)
+
+    def test_invalid_period_and_negative_amount_are_rejected(self):
+        for changes in ({"month": 13}, {"year": 2201}, {"amount": "-1.00"}):
+            with self.subTest(changes=changes):
+                response = self.client.post("/api/fees/", {**self.payload, **changes}, format="json")
+                self.assertEqual(response.status_code, 400)

@@ -4,6 +4,7 @@ import { api } from '../../api'
 import { useLoad } from '../../hooks/useLoad'
 import { billing, localDate, money } from '../../utils/formatters'
 import { ErrorNotice, Field, Modal, StatusBadge } from '../../components/Common'
+import { createCharge } from './feeApi'
 
 function FeeDialog({ title, action, onSubmit, onSaved, onClose, children }) {
   const [saving, setSaving] = useState(false)
@@ -64,10 +65,7 @@ export function AddFee({ classList, initialClass, initialPeriod, onSaved, onClos
   }
 
   function create() {
-    const [year, month] = period.split('-').map(Number)
-    return api.save('fees', null, {
-      student: student.id, tuition_class: selected.id, month, year, amount, status: 'Unpaid',
-    })
+    return createCharge(student, selected, period, amount)
   }
 
   return <FeeDialog title="Add fee record" action="Create record" onSubmit={selected ? create : null} onSaved={onSaved} onClose={onClose}>

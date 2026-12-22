@@ -9,10 +9,15 @@ from rest_framework.response import Response
 from . import reports
 from tuition.models import Class, FeeRecord, Student
 from tuition.serializers import FeeRecordSerializer
+from tuition.services.payments import create_charge
 
 
 class FeeRecordViewSet(viewsets.ModelViewSet):
     serializer_class = FeeRecordSerializer
+
+    def perform_create(self, serializer):
+        create_charge(serializer.validated_data)
+
     def get_queryset(self):
         qs = FeeRecord.objects.select_related("student", "tuition_class").all()
         for key, field in (("status", "status__iexact"), ("class_id", "tuition_class_id"), ("month", "month"), ("year", "year"), ("student_id", "student_id")):

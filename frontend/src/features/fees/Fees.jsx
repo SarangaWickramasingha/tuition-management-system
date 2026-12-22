@@ -6,6 +6,7 @@ import { AddFee, ConfirmPayment } from './FeeDialogs'
 import { useLoad } from '../../hooks/useLoad'
 import { monthNames, billing, localDate, money, amountLabel, dueDate } from '../../utils/formatters'
 import TeacherSummary from './TeacherSummary'
+import { getFee } from './feeApi'
 
 export default function Fees({ notify }) {
   const [params, setParams] = useSearchParams()
@@ -18,6 +19,8 @@ export default function Fees({ notify }) {
   const [adding, setAdding] = useState(false)
   const [detail, setDetail] = useState(null)
   const [confirmPayment, setConfirmPayment] = useState(null)
+  const [detailError, setDetailError] = useState('')
+  const [detailBusy, setDetailBusy] = useState(false)
   const { data: rows, error, busy, run } = useLoad(api.fees)
   const classes = useLoad(api.classes)
   const currentMonth = localDate().slice(0, 7)
@@ -38,6 +41,19 @@ export default function Fees({ notify }) {
     setConfirmPayment(null)
     notify(message)
     run()
+  }
+
+  async function openDetail(fee) {
+    setDetailError('')
+    setDetailBusy(true)
+    setDetail(fee)
+    try {
+      setDetail(await getFee(fee.id))
+    } catch (err) {
+      setDetailError(err.message)
+    } finally {
+      setDetailBusy(false)
+    }
   }
 
   const shown = (rows || []).filter(fee => {
@@ -87,7 +103,7 @@ export default function Fees({ notify }) {
               <td><StatusBadge status={fee.status} /></td><td>{fee.paid_date || '—'}</td>
               <td>{fee.status === 'Unpaid'
                 ? <ActionLink onClick={() => setConfirmPayment(fee)}>Mark paid</ActionLink>
-                : <ActionLink onClick={() => setDetail(fee)}>View record</ActionLink>}</td>
+                : <ActionLink onClick={() => openDetail(fee)}>View record</ActionLink>}</td>
             </tr>)}
           </Table> : <EmptyState>{rows?.length ? 'No fees match these filters.' : 'No fees recorded yet. Add a fee record to get started.'}</EmptyState>}
         </>}
@@ -95,7 +111,7 @@ export default function Fees({ notify }) {
         initialPeriod={fromPeriod || toPeriod || currentMonth} onClose={() => setAdding(false)} onSaved={() => saved('Fee record created')} />}
       {confirmPayment && <ConfirmPayment fee={confirmPayment} onClose={() => setConfirmPayment(null)}
         onSaved={() => saved('Payment recorded')} />}
-      {detail && <Modal title="Fee record" onClose={() => setDetail(null)}><div className="detail-list">
+      {detail && <Modal title="Fee record" onClose={() => setDetail(null)}>{detailBusy ? <p>Loading fee record…</p> : detailError ? <p className="form-error" role="alert">{detailError}</p> : <div className="detail-list">
         <p><span>Student</span><strong>{detail.student_name} · {detail.student_code}</strong></p>
         <p><span>Class</span><strong>{detail.class_name}</strong></p>
         <p><span>Billing period</span><strong>{monthNames[detail.month - 1]} {detail.year}</strong></p>
@@ -103,7 +119,7 @@ export default function Fees({ notify }) {
         <p><span>Amount</span><strong>{money(detail.amount)}</strong></p>
         <p><span>Status</span><strong><StatusBadge status={detail.status} /></strong></p>
         <p><span>Paid date</span><strong>{detail.paid_date || '—'}</strong></p>
-      </div></Modal>}
+      </div>}</Modal>}
     </> : <>
       <div className="filters">
         <Field label="Billing period">
