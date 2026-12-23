@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
@@ -13,7 +14,9 @@ from tuition.models import Class, FeeRecord, Student, Teacher
 )
 class ChargeCreationTests(APITestCase):
     def setUp(self):
-        self.client.force_authenticate(get_user_model().objects.create_user("office"))
+        user = get_user_model().objects.create_user("office")
+        user.groups.add(Group.objects.get_or_create(name="Office")[0])
+        self.client.force_authenticate(user)
         teacher = Teacher.objects.create(
             name="Teacher", email="teacher@example.test", phone="0770000001", subject="Maths",
         )

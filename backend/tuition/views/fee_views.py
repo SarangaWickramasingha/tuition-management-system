@@ -16,7 +16,7 @@ class FeeRecordViewSet(viewsets.ModelViewSet):
     serializer_class = FeeRecordSerializer
 
     def perform_create(self, serializer):
-        create_charge(serializer.validated_data)
+        serializer.instance = create_charge(serializer.validated_data)
 
     def get_queryset(self):
         qs = FeeRecord.objects.select_related("student", "tuition_class").all()
