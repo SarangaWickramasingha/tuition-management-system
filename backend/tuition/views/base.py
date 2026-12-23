@@ -1,4 +1,4 @@
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
 from rest_framework import status, viewsets
 from rest_framework.response import Response
@@ -30,3 +30,9 @@ class AuditedDestroyMixin:
 
 class ProtectedRecordViewSet(AuditedDestroyMixin, viewsets.ModelViewSet):
     permission_classes = [OfficeAccess]
+
+    def handle_exception(self, exc):
+        if isinstance(exc, IntegrityError) and getattr(self, "integrity_message", None):
+            field = getattr(self, "integrity_field", "detail")
+            return Response({field: self.integrity_message}, status=status.HTTP_400_BAD_REQUEST)
+        return super().handle_exception(exc)

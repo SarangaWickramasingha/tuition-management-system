@@ -1,6 +1,7 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api } from '../../api'
-import { ActionLink, EmptyState, ErrorNotice, Field, PageHeading, SectionTitle, Table } from '../../components/Common'
+import { ActionLink, EmptyState, ErrorNotice, Field, PageHeading, SectionTitle } from '../../components/Common'
 import { RecordForm } from '../../components/RecordForm'
 import { useLoad } from '../../hooks/useLoad'
 
@@ -14,6 +15,7 @@ export default function Classes({ notify, reload }) {
   const [editing, setEditing] = useState(null)
   const gradeOptions = [...Array.from({ length: 13 }, (_, index) => `Grade ${index + 1}`), ...new Set((rows || []).map(row => row.grade).filter(value => !/^Grade (?:[1-9]|1[0-3])$/.test(value)))]
   const shown = (rows || []).filter(row => (grade === 'All' || row.grade === grade) && (day === 'All' || row.day_of_week === day))
+  const groups = weekDays.map(name => ({ day: name, rows: shown.filter(row => row.day_of_week === name).sort((a, b) => (a.time || '').localeCompare(b.time || '')) })).filter(group => group.rows.length)
   const fields = [
     { name: 'class_name', label: 'Class name', required: true, minLength: 2, maxLength: 100 },
     { name: 'grade', label: 'Grade', required: true, minLength: 1, maxLength: 50, options: gradeOptions, type: 'select' },
@@ -40,15 +42,30 @@ export default function Classes({ notify, reload }) {
 
   return <>
     <PageHeading title="Classes" description="Manage the teaching schedule and monthly fees." action="Add class" onAction={() => setEditing({})} />
+    {!busy && teachers?.length === 0 && <div className="error-notice">No teachers yet. <Link to="/teachers">Add teacher</Link> before scheduling a class.</div>}
     <div className="filters">
       <Field label="Grade"><select value={grade} onChange={event => setGrade(event.target.value)}><option>All</option>{gradeOptions.map(option => <option key={option}>{option}</option>)}</select></Field>
       <Field label="Day"><select value={day} onChange={event => setDay(event.target.value)}><option>All</option>{weekDays.map(option => <option key={option}>{option}</option>)}</select></Field>
     </div>
     <SectionTitle title="Class schedule" count={shown.length} />
     <ErrorNotice error={error} onRetry={run} />
-    {busy ? <EmptyState>Loading classes…</EmptyState> : shown.length
-      ? <Table headers={['Class', 'Grade', 'Teacher', 'Day', 'Start time', 'End time', 'Monthly fee', 'Created date', 'Action']}>{shown.map(row => <tr key={row.id}><td className="strong">{row.class_name}</td><td>{row.grade}</td><td>{row.teacher_name}</td><td>{row.day_of_week}</td><td>{row.time?.slice(0, 5)}</td><td>{row.end_time?.slice(0, 5) || '—'}</td><td>{Number(row.monthly_fee).toLocaleString()}</td><td>{row.created_at}</td><td><ActionLink onClick={() => setEditing(row)}>Edit class</ActionLink></td></tr>)}</Table>
-      : <EmptyState />}
+    {busy ? <EmptyState>Loading classes…</EmptyState> : groups.length
+      ? <div className="class-groups">
+        {groups.map(group => <section className="class-day-group" key={group.day}>
+          <h3 className="class-day-heading">{group.day}</h3>
+          <div className="class-day-rows">
+            {group.rows.map(row => <article className="class-row" key={row.id}>
+              <div className="class-time">{row.time?.slice(0, 5)}{row.end_time ? `–${row.end_time.slice(0, 5)}` : ''}</div>
+              <div className="class-main">
+                <div className="class-name-row"><strong className="class-name">{row.class_name}</strong><span className="class-grade">{row.grade}</span></div>
+                <div className="class-meta"><span>{row.teacher_name}</span><span>LKR {Number(row.monthly_fee).toLocaleString()}</span></div>
+              </div>
+              <ActionLink onClick={() => setEditing(row)}>Edit class</ActionLink>
+            </article>)}
+          </div>
+        </section>)}
+      </div>
+      : <EmptyState>{rows?.length ? 'No classes match these filters.' : 'No classes yet.'}</EmptyState>}
     {editing !== null && <RecordForm title={editing.id ? 'Edit class' : 'Add class'} initial={editing} fields={fields} onSave={save} onDelete={editing.id ? remove : null} onClose={() => setEditing(null)} />}
   </>
 }

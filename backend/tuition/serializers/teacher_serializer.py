@@ -11,11 +11,12 @@ class TeacherSerializer(serializers.ModelSerializer):
     subject = TrimmedCharField(min_length=2, max_length=100, error_messages={"blank": "Enter a subject.", "min_length": "Subject must be at least 2 characters."})
     phone = TrimmedCharField(max_length=20, error_messages={"blank": "Enter a phone number."})
     email = serializers.EmailField(error_messages={"blank": "Enter an email address.", "invalid": "Enter a valid email address."})
+    class_count = serializers.IntegerField(read_only=True, default=0)
 
     class Meta:
         model = Teacher
         fields = "__all__"
-        read_only_fields = ("joined_date",)
+        read_only_fields = ("joined_date", "class_count")
         validators = []
 
     def validate_name(self, value):

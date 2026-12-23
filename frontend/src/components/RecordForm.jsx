@@ -80,7 +80,12 @@ export function RecordForm({ title, initial, fields, onSave, onDelete, onClose, 
   async function confirmSave() {
     setSaving(true)
     try {
-      const normalized = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, typeof value === 'string' ? value.trim() : value]))
+      const normalized = Object.fromEntries(Object.entries(values).map(([key, value]) => {
+        if (typeof value !== 'string') return [key, value]
+        const trimmed = value.trim()
+        if (key === 'end_time' && trimmed === '') return [key, null]
+        return [key, trimmed]
+      }))
       await onSave(normalized)
       onClose()
     } catch (saveError) {
