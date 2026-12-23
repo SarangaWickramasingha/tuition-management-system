@@ -24,22 +24,15 @@ class AuditedDestroyMixin:
                     changes={},
                 )
         except ProtectedError:
-            return Response(
-                {"detail": self.protected_message},
-                status=status.HTTP_409_CONFLICT,
-            )
-
+            return Response({"detail": self.protected_message}, status=status.HTTP_409_CONFLICT)
         return Response(status=status.HTTP_204_NO_CONTENT)
-
-    def handle_exception(self, exc):
-        if isinstance(exc, IntegrityError) and getattr(self, "integrity_message", None):
-            field = getattr(self, "integrity_field", "detail")
-            return Response(
-                {field: self.integrity_message},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        return super().handle_exception(exc)
 
 
 class ProtectedRecordViewSet(AuditedDestroyMixin, viewsets.ModelViewSet):
     permission_classes = [OfficeAccess]
+
+    def handle_exception(self, exc):
+        if isinstance(exc, IntegrityError) and getattr(self, "integrity_message", None):
+            field = getattr(self, "integrity_field", "detail")
+            return Response({field: self.integrity_message}, status=status.HTTP_400_BAD_REQUEST)
+        return super().handle_exception(exc)

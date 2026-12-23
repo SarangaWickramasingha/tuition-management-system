@@ -53,8 +53,10 @@ class FeeAccess(BasePermission):
     }
 
     def has_permission(self, request, view):
-        # The current summary aggregates every teacher. Personal reports require
-        # a scoped query before calculating any totals.
         if view.action == "teacher_summary":
-            return allows(request.user, "reports.all")
+            # The summary filters classes and payments by the linked teacher before aggregating.
+            access = access_for(request.user)
+            return "reports.all" in access["permissions"] or (
+                "reports.own" in access["permissions"] and access["teacher_id"] is not None
+            )
         return view.action in self.office_actions and allows(request.user, "office")
