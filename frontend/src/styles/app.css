@@ -205,3 +205,45 @@ img,svg,video,canvas{max-width:100%}
 .fee-total strong,.fee-dialog .detail-list strong{font-variant-numeric:tabular-nums}
 .fee-dialog .field a{color:var(--green-2)}
 .fee-dialog .form-actions button{white-space:normal}
+
+/* Audit history section inside Settings (read-only, follows existing palette & responsive breakpoints). */
+.audit-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.audit-header .settings-section-heading p{margin-bottom:14px}
+.audit-count{flex:none;font-size:14px;color:var(--muted);white-space:nowrap;padding-top:4px}
+.audit-toolbar{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.audit-filter-field{min-width:220px;max-width:300px;flex:1 1 220px}
+.audit-refresh{height:46px;padding:0 16px}
+.audit-refresh:disabled{opacity:.65;cursor:wait}
+.audit-denied{padding:16px 18px;border:1px solid #d6c79c;border-radius:10px;background:#fcf8eb;color:#5c4b1f}
+.audit-denied strong{display:block;font-size:15px;margin-bottom:4px}
+.audit-denied p{margin:0;font-size:14px;line-height:1.45}
+.audit-table-wrap{width:100%;overflow-x:auto;border:1px solid var(--line);border-radius:11px;background:#fff}
+.audit-table{width:100%;min-width:0;border-collapse:collapse}
+.audit-table th{background:#e9eee5;color:var(--muted);font-size:13px;font-weight:700;padding:11px 14px;text-align:left;white-space:nowrap}
+.audit-table td{padding:12px 14px;border-top:1px solid var(--line);font-size:14px;color:#3f5953;vertical-align:top;white-space:normal;overflow-wrap:anywhere}
+.audit-table td time{white-space:nowrap}
+.audit-actor{font-weight:700;color:#122c27}
+.audit-entity-id{font-variant-numeric:tabular-nums;color:var(--green)}
+.audit-muted{color:#6f857f;font-weight:400}
+.audit-action-badge{display:inline-flex;align-items:center;padding:4px 10px;border-radius:50px;background:#eef6db;border:1px solid #cfe3a3;color:var(--green);font-size:12px;font-weight:700;white-space:nowrap}
+.audit-changes{list-style:none;margin:0;padding:0;display:grid;gap:3px;font-size:13px;line-height:1.4}
+.audit-change-key{color:var(--muted);font-weight:600}
+.audit-change-value{color:#173f36;font-variant-numeric:tabular-nums}
+
+@media(max-width:680px){
+  .audit-header{flex-direction:column;gap:4px;margin-bottom:8px}
+  .audit-count{padding-top:0}
+  .audit-filter-field{max-width:none;min-width:0;flex:1 1 100%}
+  .audit-refresh{width:100%;min-height:44px}
+  .audit-table-wrap{border:0;background:transparent;overflow:visible}
+  .audit-table,.audit-table tbody,.audit-table tr,.audit-table td{display:block;width:100%;min-width:0}
+  .audit-table thead{display:none}
+  .audit-table tbody{display:grid;gap:12px}
+  .audit-table tr{border:1px solid var(--line);border-radius:11px;background:#fff;padding:12px 14px}
+  .audit-table td{display:grid;grid-template-columns:104px minmax(0,1fr);gap:8px;align-items:start;border-top:1px solid #edf2eb;padding:7px 0;font-size:13px}
+  .audit-table td:first-child{border-top:0;padding-top:0}
+  .audit-table td:last-child{padding-bottom:0}
+  .audit-table td::before{content:attr(data-label);font-weight:700;font-size:12px;color:var(--muted)}
+  .audit-table td time{white-space:normal}
+  .audit-action-badge{white-space:normal}
+}

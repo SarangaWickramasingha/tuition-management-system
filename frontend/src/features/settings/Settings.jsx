@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { api, subscribeToCacheUpdates } from '../../api'
 import { ConfirmModal, EmptyState, ErrorNotice, Field, PageHeading } from '../../components/Common'
+import { can } from '../auth/session'
+import AuditHistory from './AuditHistory'
 
 const blankCredentials = { current_username: '', current_password: '', new_username: '', new_password: '', confirm_new_password: '' }
 
@@ -8,7 +10,8 @@ function Section({ title, description, children }) {
   return <section className="settings-section"><div className="settings-section-heading"><h2>{title}</h2>{description && <p>{description}</p>}</div>{children}</section>
 }
 
-export default function Settings({ onAccountChange }) {
+export default function Settings({ account, onAccountChange }) {
+  const canReadAudit = can(account, 'audit.read')
   const [settings, setSettings] = useState(() => api.settings.getCachedData())
   const [settingsBusy, setSettingsBusy] = useState(() => api.settings.getCachedData() == null)
   const [loadError, setLoadError] = useState('')
@@ -153,6 +156,8 @@ export default function Settings({ onAccountChange }) {
         </div>
         {backupError && <p className="form-error" role="alert">{backupError}</p>}
       </Section>
+
+      {canReadAudit && <AuditHistory />}
     </div>}
     {confirm === 'credentials' && <ConfirmModal title="Confirm credential update" message="Are you sure you want to update your admin credentials?" confirmLabel="Update credentials" busy={credentialsBusy} onConfirm={saveCredentials} onCancel={() => setConfirm(null)} />}
     {confirm === 'settings' && <ConfirmModal title="Save institute settings" message="Are you sure you want to save these institute and commission settings?" confirmLabel="Save settings" busy={settingsSaving} onConfirm={saveSettings} onCancel={() => setConfirm(null)} />}
