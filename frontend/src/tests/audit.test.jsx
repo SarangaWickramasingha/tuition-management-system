@@ -173,3 +173,89 @@ test('audit history is strictly read-only with no edit or delete buttons', async
   expect(await screen.findByText('audit_admin')).toBeTruthy()
   expect(screen.queryByRole('button', { name: /edit|delete|remove|save/i })).toBeNull()
 })
+
+test('refresh button reloads audit history with fresh data', async () => {
+  const updatedEvents = [
+    {
+      id: 4,
+      actor: 'fresh_admin',
+      action: 'settings_updated',
+      entity: 'SystemSettings',
+      entity_id: '1',
+      changes: { currency: 'USD' },
+      created_at: '2026-12-23T13:55:00+05:30',
+    },
+    ...sampleEvents,
+  ]
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(sampleEvents))
+    .mockResolvedValueOnce(Response.json(updatedEvents))
+  vi.stubGlobal('fetch', fetch)
+
+  const user = userEvent.setup()
+  render(<AuditHistory />)
+  expect(await screen.findByText('2 events')).toBeTruthy()
+
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText('fresh_admin')).toBeTruthy()
+  expect(screen.getByText('3 events')).toBeTruthy()
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(fetch).toHaveBeenNthCalledWith(
+    2,
+    '/api/audit/',
+    expect.objectContaining({ credentials: 'include' }),
+  )
+})
+
+test('renders "No details" when event changes are empty', async () => {
+  const eventWithoutChanges = [
+    {
+      id: 5,
+      actor: 'audit_admin',
+      action: 'settings_updated',
+      entity: 'SystemSettings',
+      entity_id: '1',
+      changes: {},
+      created_at: '2026-12-23T14:00:00+05:30',
+    },
+  ]
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(eventWithoutChanges)))
+
+  render(<AuditHistory />)
+  expect(await screen.findByText('No details')).toBeTruthy()
+})
+
+test('unknown custom actions appear in the filter with readable labels', async () => {
+  const customEvents = [
+    {
+      id: 6,
+      actor: 'audit_admin',
+      action: 'statement.finalized',
+      entity: 'TeacherStatement',
+      entity_id: '9',
+      changes: { month: '12', year: '2026' },
+      created_at: '2026-12-23T14:05:00+05:30',
+    },
+  ]
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(customEvents))
+    .mockResolvedValueOnce(Response.json(customEvents))
+  vi.stubGlobal('fetch', fetch)
+
+  const user = userEvent.setup()
+  render(<AuditHistory />)
+  const badge = await screen.findByTitle('statement.finalized')
+  expect(badge.textContent).toBe('Statement finalized')
+  expect(screen.getByText('TeacherStatement')).toBeTruthy()
+
+  const filter = screen.getByLabelText('Filter audit history by action')
+  const customOption = screen.getByRole('option', { name: 'Statement finalized' })
+  expect(customOption.value).toBe('statement.finalized')
+
+  await user.selectOptions(filter, 'statement.finalized')
+  await waitFor(() => expect(fetch).toHaveBeenNthCalledWith(
+    2,
+    '/api/audit/?action=statement.finalized',
+    expect.objectContaining({ credentials: 'include' }),
+  ))
+})

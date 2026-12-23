@@ -2,7 +2,7 @@ from datetime import date
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import AnonymousUser, Group
 from django.db import transaction
 from django.test import override_settings
 from rest_framework.test import APITestCase
@@ -200,3 +200,110 @@ class AuditApiTests(APITestCase):
             with self.subTest(method=method):
                 response = getattr(self.client, method)("/api/audit/", {}, format="json")
                 self.assertEqual(response.status_code, 405)
+
+    def test_record_event_allows_none_and_anonymous_actors(self):
+        none_event = record_event(
+            actor=None,
+            action="payment_recorded",
+            entity="FeeRecord",
+            entity_id=101,
+            changes={"status": "Paid"},
+        )
+        anon_event = record_event(
+            actor=AnonymousUser(),
+            action="settings_updated",
+            entity="SystemSettings",
+            entity_id=1,
+            changes={"currency": "LKR"},
+        )
+        self.assertIsNone(none_event.actor)
+        self.assertIsNone(anon_event.actor)
+
+        self.client.force_authenticate(self.admin)
+        response = self.client.get("/api/audit/")
+        self.assertEqual(response.status_code, 200)
+        by_id = {row["id"]: row for row in response.data}
+        self.assertIsNone(by_id[none_event.pk]["actor"])
+        self.assertIsNone(by_id[anon_event.pk]["actor"])
+
+    def test_record_event_handles_none_and_empty_changes(self):
+        none_changes = record_event(
+            actor=self.admin,
+            action="settings_updated",
+            entity="SystemSettings",
+            entity_id=1,
+            changes=None,
+        )
+        empty_changes = record_event(
+            actor=self.admin,
+            action="settings_updated",
+            entity="SystemSettings",
+            entity_id=1,
+            changes={},
+        )
+        none_changes.refresh_from_db()
+        empty_changes.refresh_from_db()
+        self.assertEqual(none_changes.changes, {})
+        self.assertEqual(empty_changes.changes, {})
+
+    def test_record_event_keeps_only_all_nine_allowed_keys_as_strings(self):
+        raw_changes = {
+            "status": "Paid",
+            "paid_date": date(2026, 12, 23),
+            "amount": Decimal("4500.50"),
+            "commission_percentage": Decimal("7.25"),
+            "previous_rate": Decimal("5.00"),
+            "month": 12,
+            "year": 2026,
+            "teacher_id": 14,
+            "currency": "LKR",
+            "full_name": "Jane Student",
+            "address": "42 Lake Road",
+            "credentials": "admin:secret",
+            "password": "super-secret-password",
+            "parent_phone": "0771234567",
+            "email": "jane@example.com",
+            "token": "csrf-or-session-token",
+        }
+        event = record_event(
+            actor=self.admin,
+            action="payment_recorded",
+            entity="FeeRecord",
+            entity_id=123,
+            changes=raw_changes,
+        )
+        event.refresh_from_db()
+        self.assertEqual(event.entity_id, "123")
+        self.assertEqual(
+            event.changes,
+            {
+                "status": "Paid",
+                "paid_date": "2026-12-23",
+                "amount": "4500.50",
+                "commission_percentage": "7.25",
+                "previous_rate": "5.00",
+                "month": "12",
+                "year": "2026",
+                "teacher_id": "14",
+                "currency": "LKR",
+            },
+        )
+        self.assertTrue(all(isinstance(value, str) for value in event.changes.values()))
+
+    def test_inactive_staff_admin_and_superuser_are_denied(self):
+        User = get_user_model()
+        inactive_admin = User.objects.create_user(
+            username="inactive_admin", is_staff=True, is_active=False,
+        )
+        inactive_admin.groups.add(self.admin_group)
+        inactive_superuser = User.objects.create_superuser(
+            username="inactive_su",
+            email="inactive-su@example.com",
+            password="test-only-password",
+            is_staff=True,
+            is_active=False,
+        )
+        for user in (inactive_admin, inactive_superuser):
+            with self.subTest(user=user.username):
+                self.client.force_authenticate(user)
+                self.assertEqual(self.client.get("/api/audit/").status_code, 403)
