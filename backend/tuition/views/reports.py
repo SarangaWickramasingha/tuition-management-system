@@ -1,29 +1,33 @@
 from decimal import Decimal
 
-from django.db.models import Count, Sum
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
-from tuition.models import Class, FeeRecord, SystemSettings
+from tuition.models import SystemSettings
+from tuition.permissions import access_for
+from tuition.selectors.reports import get_paid_collections, get_report_classes
+from tuition.services.payouts import split_collection
 
 
 def teacher_summary(request, month, year):
+    access = access_for(request.user)
+    permissions = access["permissions"]
+    if "reports.all" in permissions:
+        scope_teacher_id = None
+    elif "reports.own" in permissions and access["teacher_id"] is not None:
+        scope_teacher_id = access["teacher_id"]
+    else:
+        raise PermissionDenied()
+
     commission_percentage = SystemSettings.get_solo().commission_percentage
-    # A join to both enrollments and fees would repeat each payment per student.
-    collections = dict(
-        FeeRecord.objects.filter(month=month, year=year, status=FeeRecord.Status.PAID)
-        .order_by().values("tuition_class_id").annotate(total=Sum("amount"))
-        .values_list("tuition_class_id", "total")
-    )
-    classes = Class.objects.select_related("teacher").annotate(
-        enrolled_students=Count("students"),
-    ).order_by("teacher__name", "class_name")
+    collections = get_paid_collections(month, year, teacher_id=scope_teacher_id)
+    classes = get_report_classes(teacher_id=scope_teacher_id)
 
     class_rows = []
     payouts_by_teacher = {}
     for tuition_class in classes:
         collected = collections.get(tuition_class.pk, Decimal("0.00"))
-        commission = (collected * commission_percentage / Decimal("100")).quantize(Decimal("0.01"))
-        payout = collected - commission
+        commission, payout = split_collection(collected, commission_percentage)
         teacher_id = tuition_class.teacher_id
         if teacher_id not in payouts_by_teacher:
             payouts_by_teacher[teacher_id] = {
