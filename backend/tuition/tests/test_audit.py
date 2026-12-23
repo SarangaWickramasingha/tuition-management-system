@@ -1,5 +1,6 @@
 from datetime import date
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Group
@@ -7,7 +8,7 @@ from django.db import transaction
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
-from tuition.models import Teacher
+from tuition.models import SystemSettings, Teacher
 from tuition.models.account import TeacherAccount
 from tuition.models.audit import AuditEvent
 from tuition.services.audit import record_event
@@ -307,3 +308,104 @@ class AuditApiTests(APITestCase):
             with self.subTest(user=user.username):
                 self.client.force_authenticate(user)
                 self.assertEqual(self.client.get("/api/audit/").status_code, 403)
+
+
+@override_settings(
+    SECURE_SSL_REDIRECT=False,
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class SettingsAuditIntegrationTests(APITestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.admin_group = Group.objects.create(name="Administrators")
+        self.admin = User.objects.create_user(username="settings_admin", is_staff=True)
+        self.admin.groups.add(self.admin_group)
+        self.client.force_authenticate(self.admin)
+        self.settings = SystemSettings.get_solo()
+
+    def test_commission_update_records_single_audit_event_and_excludes_sensitive_fields(self):
+        response = self.client.patch(
+            "/api/settings/",
+            {
+                "commission_percentage": "8.50",
+                "institute_name": "Updated Institute",
+                "phone": "0119998888",
+                "address": "123 Secret Lane",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(AuditEvent.objects.count(), 1)
+        event = AuditEvent.objects.get()
+        self.assertEqual(event.actor, self.admin)
+        self.assertEqual(event.action, "commission_updated")
+        self.assertEqual(event.entity, "SystemSettings")
+        self.assertEqual(event.entity_id, "1")
+        self.assertEqual(
+            event.changes,
+            {"commission_percentage": "8.50", "previous_rate": "5.00"},
+        )
+        for excluded in ("institute_name", "phone", "address"):
+            self.assertNotIn(excluded, event.changes)
+
+    def test_unchanged_commission_and_non_audited_fields_create_no_event(self):
+        same = self.client.patch(
+            "/api/settings/",
+            {"commission_percentage": "5.00", "currency": "LKR"},
+            format="json",
+        )
+        self.assertEqual(same.status_code, 200, same.data)
+
+        metadata_only = self.client.patch(
+            "/api/settings/",
+            {
+                "institute_name": "Renamed Institute",
+                "phone": "0112223333",
+                "address": "45 Main Street",
+            },
+            format="json",
+        )
+        self.assertEqual(metadata_only.status_code, 200, metadata_only.data)
+        self.assertEqual(AuditEvent.objects.count(), 0)
+
+    def test_currency_update_records_settings_updated_event(self):
+        response = self.client.patch("/api/settings/", {"currency": "USD"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(AuditEvent.objects.count(), 1)
+        event = AuditEvent.objects.get()
+        self.assertEqual(event.action, "settings_updated")
+        self.assertEqual(event.entity, "SystemSettings")
+        self.assertEqual(event.entity_id, "1")
+        self.assertEqual(event.changes, {"currency": "USD"})
+
+    def test_commission_and_currency_change_together_logs_both_in_one_event(self):
+        response = self.client.patch(
+            "/api/settings/",
+            {"commission_percentage": "6.75", "currency": "USD"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(AuditEvent.objects.count(), 1)
+        event = AuditEvent.objects.get()
+        self.assertEqual(event.action, "commission_updated")
+        self.assertEqual(
+            event.changes,
+            {
+                "commission_percentage": "6.75",
+                "previous_rate": "5.00",
+                "currency": "USD",
+            },
+        )
+
+    def test_audit_failure_rolls_back_settings_update(self):
+        with patch("tuition.views.settings.record_event", side_effect=RuntimeError("audit down")):
+            with self.assertRaises(RuntimeError):
+                self.client.patch(
+                    "/api/settings/",
+                    {"commission_percentage": "9.25", "currency": "USD"},
+                    format="json",
+                )
+        self.settings.refresh_from_db()
+        self.assertEqual(self.settings.commission_percentage, Decimal("5.00"))
+        self.assertEqual(self.settings.currency, "LKR")
+        self.assertEqual(AuditEvent.objects.count(), 0)
