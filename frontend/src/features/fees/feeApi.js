@@ -16,3 +16,16 @@ export function createCharge(student, course, period, amount) {
 export function getFee(id) {
   return freshGet(`/fees/${Number(id)}/`)
 }
+
+export async function confirmFee(id, date) {
+  try {
+    const row = await request(`/fees/${Number(id)}/`, {
+      method: 'PATCH', body: JSON.stringify({ status: 'Paid', paid_date: date }),
+    })
+    return { row, conflict: false }
+  } catch (error) {
+    if (error.status === 409 && error.payload?.current)
+      return { row: error.payload.current, conflict: true }
+    throw error
+  }
+}

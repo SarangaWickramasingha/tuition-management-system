@@ -1,10 +1,13 @@
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.test import override_settings
+from unittest.mock import patch
 from rest_framework.test import APITestCase
 
 from tuition.models import Class, FeeRecord, Student, Teacher
+from tuition.models.audit import AuditEvent
 
 
 @override_settings(
@@ -13,7 +16,9 @@ from tuition.models import Class, FeeRecord, Student, Teacher
 )
 class ChargeCreationTests(APITestCase):
     def setUp(self):
-        self.client.force_authenticate(get_user_model().objects.create_user("office"))
+        user = get_user_model().objects.create_user("office")
+        user.groups.add(Group.objects.get_or_create(name="Office")[0])
+        self.client.force_authenticate(user)
         teacher = Teacher.objects.create(
             name="Teacher", email="teacher@example.test", phone="0770000001", subject="Maths",
         )
@@ -58,3 +63,23 @@ class ChargeCreationTests(APITestCase):
             with self.subTest(changes=changes):
                 response = self.client.post("/api/fees/", {**self.payload, **changes}, format="json")
                 self.assertEqual(response.status_code, 400)
+
+    def test_payment_retry_same_date_is_idempotent_and_different_date_conflicts(self):
+        created = self.client.post("/api/fees/", self.payload, format="json")
+        fee_id = created.data["id"]
+        first = self.client.patch(f"/api/fees/{fee_id}/", {"status": "Paid", "paid_date": "2026-12-21"}, format="json")
+        retry = self.client.patch(f"/api/fees/{fee_id}/", {"status": "Paid", "paid_date": "2026-12-21"}, format="json")
+        conflict = self.client.patch(f"/api/fees/{fee_id}/", {"status": "Paid", "paid_date": "2026-12-22"}, format="json")
+        self.assertEqual([first.status_code, retry.status_code, conflict.status_code], [200, 200, 409])
+        self.assertEqual(conflict.data["current"]["paid_date"], "2026-12-21")
+        self.assertEqual(AuditEvent.objects.filter(action="fee.paid", entity_id=str(fee_id)).count(), 1)
+
+    def test_audit_failure_rolls_payment_back(self):
+        created = self.client.post("/api/fees/", self.payload, format="json")
+        fee_id = created.data["id"]
+        with patch("tuition.services.payments.record_event", side_effect=RuntimeError("audit down")):
+            with self.assertRaises(RuntimeError):
+                self.client.patch(f"/api/fees/{fee_id}/", {"status": "Paid", "paid_date": "2026-12-21"}, format="json")
+        fee = FeeRecord.objects.get(pk=fee_id)
+        self.assertEqual(fee.status, FeeRecord.Status.UNPAID)
+        self.assertIsNone(fee.paid_date)

@@ -4,7 +4,7 @@ import { api } from '../../api'
 import { useLoad } from '../../hooks/useLoad'
 import { billing, localDate, money } from '../../utils/formatters'
 import { ErrorNotice, Field, Modal, StatusBadge } from '../../components/Common'
-import { createCharge } from './feeApi'
+import { confirmFee, createCharge } from './feeApi'
 
 function FeeDialog({ title, action, onSubmit, onSaved, onClose, children }) {
   const [saving, setSaving] = useState(false)
@@ -103,7 +103,16 @@ export function AddFee({ classList, initialClass, initialPeriod, onSaved, onClos
 
 export function ConfirmPayment({ fee, onSaved, onClose }) {
   const [date, setDate] = useState(localDate)
-  return <FeeDialog title="Confirm fee payment" action="Confirm payment" onSubmit={() => api.markPaid(fee.id, date)} onSaved={onSaved} onClose={onClose}>
+  const [winningDate, setWinningDate] = useState('')
+  async function confirm() {
+    const result = await confirmFee(fee.id, date)
+    if (result.conflict) {
+      setWinningDate(result.row.paid_date || '')
+      throw { payload: { detail: `This fee was already paid on ${result.row.paid_date || 'another date'}.` } }
+    }
+    onSaved(result.row)
+  }
+  return <FeeDialog title="Confirm fee payment" action="Confirm payment" onSubmit={confirm} onSaved={() => {}} onClose={onClose}>
     <div className="detail-list">
       <p><span>Student</span><strong>{fee.student_name} · {fee.student_code}</strong></p>
       <p><span>Class</span><strong>{fee.class_name}</strong></p>
@@ -113,5 +122,6 @@ export function ConfirmPayment({ fee, onSaved, onClose }) {
     <Field label="Payment date">
       <input autoFocus type="date" required value={date} onChange={e => setDate(e.target.value)} />
     </Field>
+    {winningDate && <p className="form-error" role="status">Saved payment date: {winningDate}</p>}
   </FeeDialog>
 }
