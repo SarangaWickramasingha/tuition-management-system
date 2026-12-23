@@ -111,7 +111,7 @@ export default function App() {
       <Route path="/students" element={<Students key={refresh} notify={notify} reload={reload} />} />
       <Route path="/fees" element={<Fees notify={notify} />} />
       <Route path="/settings" element={hasSettings
-        ? <Settings onAccountChange={username => setAccount(current => ({ ...current, user: { ...current.user, username } }))} />
+        ? <Settings account={account.user} onAccountChange={username => setAccount(current => ({ ...current, user: { ...current.user, username } }))} />
         : <p>Settings requires administrator access. <Link to="/">Return to dashboard</Link></p>} />
       <Route path="*" element={<Dashboard notify={notify} />} />
     </Routes></main>
