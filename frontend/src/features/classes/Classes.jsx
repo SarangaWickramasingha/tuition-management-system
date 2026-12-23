@@ -15,6 +15,14 @@ export default function Classes({ notify, reload }) {
   const [editing, setEditing] = useState(null)
   const gradeOptions = [...Array.from({ length: 13 }, (_, index) => `Grade ${index + 1}`), ...new Set((rows || []).map(row => row.grade).filter(value => !/^Grade (?:[1-9]|1[0-3])$/.test(value)))]
   const shown = (rows || []).filter(row => (grade === 'All' || row.grade === grade) && (day === 'All' || row.day_of_week === day))
+
+  function openEditor(row = {}) {
+    setEditing({
+      ...row,
+      time: row.time?.slice(0, 5) || '',
+      end_time: row.end_time?.slice(0, 5) || '',
+    })
+  }
   const groups = weekDays.map(name => ({ day: name, rows: shown.filter(row => row.day_of_week === name).sort((a, b) => (a.time || '').localeCompare(b.time || '')) })).filter(group => group.rows.length)
   const fields = [
     { name: 'class_name', label: 'Class name', required: true, minLength: 2, maxLength: 100 },
@@ -41,7 +49,7 @@ export default function Classes({ notify, reload }) {
   }
 
   return <>
-    <PageHeading title="Classes" description="Manage the teaching schedule and monthly fees." action="Add class" onAction={() => setEditing({})} />
+    <PageHeading title="Classes" description="Manage the teaching schedule and monthly fees." action="Add class" onAction={() => openEditor()} />
     {!busy && teachers?.length === 0 && <div className="error-notice">No teachers yet. <Link to="/teachers">Add teacher</Link> before scheduling a class.</div>}
     <div className="filters">
       <Field label="Grade"><select value={grade} onChange={event => setGrade(event.target.value)}><option>All</option>{gradeOptions.map(option => <option key={option}>{option}</option>)}</select></Field>
@@ -60,7 +68,7 @@ export default function Classes({ notify, reload }) {
                 <div className="class-name-row"><strong className="class-name">{row.class_name}</strong><span className="class-grade">{row.grade}</span></div>
                 <div className="class-meta"><span>{row.teacher_name}</span><span>LKR {Number(row.monthly_fee).toLocaleString()}</span></div>
               </div>
-              <ActionLink onClick={() => setEditing(row)}>Edit class</ActionLink>
+              <ActionLink onClick={() => openEditor(row)}>Edit class</ActionLink>
             </article>)}
           </div>
         </section>)}
