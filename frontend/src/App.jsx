@@ -1,24 +1,59 @@
 import { useEffect, useState } from 'react'
-import { Link, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
-import { api } from './api'
-import { ErrorNotice } from './components/Common'
+import { Link, Navigate, Route, Routes, matchPath, useLocation, useNavigate } from 'react-router-dom'
+import { api, freshGet } from './api'
+import { ErrorNotice, PageHeading } from './components/Common'
 import Dashboard from './features/dashboard/Dashboard'
 import Teachers from './features/teachers/Teachers'
 import Classes from './features/classes/Classes'
 import Students from './features/students/Students'
 import Fees from './features/fees/Fees'
 import Login from './features/auth/Login'
-import { can } from './features/auth/session'
+import { allowedPath, can } from './features/auth/session'
 import Settings from './features/settings/Settings'
+import { useLoad } from './hooks/useLoad'
+import Schedule from './features/dashboard/Schedule'
+import AppLayout from './layout/AppLayout'
 
-const navigation = [['/', 'Dashboard'], ['/teachers', 'Teachers'], ['/classes', 'Classes'], ['/students', 'Students'], ['/fees', 'Fee tracker'], ['/settings', 'Settings']]
+// Never reuse the office directory cache for a personal schedule.
+async function loadMyClasses() {
+  try {
+    return await freshGet('/classes/')
+  } catch (error) {
+    if (error.status === 403) return null
+    throw error
+  }
+}
+
+function MyClasses() {
+  const { data, busy, error, run } = useLoad(loadMyClasses)
+  if (!busy && !error && data === null) {
+    return <PageHeading title="My classes" description="Your teacher profile is linked. Class access isn’t enabled for this account yet." />
+  }
+  return <>
+    <PageHeading title="My classes" description="Your weekly teaching schedule." />
+    {error
+      ? <ErrorNotice error="Your class schedule is unavailable." onRetry={run} />
+      : <Schedule classes={data ?? []} busy={busy} />}
+  </>
+}
+
+function RouteFallback({ pages, home }) {
+  const { pathname } = useLocation()
+  const requested = pages.find(page => matchPath(page.path, pathname))
+  if (!requested || requested.path === '/') return <Navigate to={home.path} replace />
+
+  const message = requested.path === '/settings'
+    ? 'Settings requires administrator access.'
+    : 'Your account does not have access to this page.'
+  return <PageHeading title="Access restricted" description={<span role="alert">{message}</span>}>
+    <Link className="primary-button" to={home.path}>Return to {home.label.toLowerCase()}</Link>
+  </PageHeading>
+}
 
 export default function App() {
-  const [refresh, setRefresh] = useState(0)
   const [toast, setToast] = useState('')
   const [account, setAccount] = useState({ loading: true, user: null })
   const [logoutState, setLogoutState] = useState('idle')
-  const [menuOpen, setMenuOpen] = useState(false)
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -39,12 +74,11 @@ export default function App() {
   }, [account.loading])
 
   const notify = message => setToast(message)
-  const reload = () => setRefresh(value => value + 1)
-  const closeMenu = () => setMenuOpen(false)
+  // Directory mutations invalidate the cache. The page's own run() shares this request.
+  const reload = loader => () => loader().catch(error => notify(error.message))
 
   async function signOut() {
     if (logoutState === 'pending') return
-    closeMenu()
     setLogoutState('pending')
     try {
       await api.logout()
@@ -68,53 +102,54 @@ export default function App() {
   </main>
   if (!account.user) return <Login onLogin={user => setAccount({ loading: false, user })} />
 
+  const user = account.user
+  const office = can(user, 'office')
   const signingOut = logoutState === 'pending'
   const logoutError = logoutState === 'failed' && <ErrorNotice error="Couldn’t confirm sign-out." onRetry={signOut} />
-  const signOutButton = <button className="logout-button" disabled={signingOut} onClick={signOut}>
-    {signingOut ? 'Signing out...' : 'Sign out'}
-  </button>
-  const hasSettings = can(account.user, 'settings')
+  const updateUsername = username => setAccount(current => ({
+    ...current, user: { ...current.user, username },
+  }))
 
-  // Keep office data loaders unmounted until teacher-scoped views are available.
-  if (!can(account.user, 'office')) {
-    const teacher = account.user.teacher_id != null && can(account.user, 'reports.own')
-    return <main className="login-page">
-      <section className="login-card">
-        <h1>{teacher ? 'Teacher account' : 'No access assigned'}</h1>
-        <p>Signed in as {account.user.username}.</p>
-        <p>{teacher
-          ? 'Your teacher profile is linked. Teacher views are not available yet.'
-          : 'Ask your administrator to check your account access.'}</p>
-        {logoutError}
-        <button className="primary-button login-submit" disabled={signingOut} onClick={signOut}>
-          {signingOut ? 'Signing out...' : 'Sign out'}
-        </button>
-      </section>
-    </main>
-  }
+  const pages = [
+    { path: '/', label: 'Dashboard', element: <Dashboard notify={notify} /> },
+    { path: '/teachers', label: 'Teachers', element: <Teachers notify={notify} reload={reload(api.teachers)} /> },
+    {
+      path: '/classes', label: office ? 'Classes' : 'My classes',
+      element: office ? <Classes account={user} notify={notify} reload={reload(api.classes)} /> : <MyClasses />,
+    },
+    { path: '/students', label: 'Students', element: <Students notify={notify} reload={reload(api.students)} /> },
+    {
+      path: '/fees', label: office ? 'Fee tracker' : 'My payments',
+      // Until the teacher panel is connected, Fees always loads the student register.
+      element: office
+        ? <Fees account={user} notify={notify} />
+        : <PageHeading title="My payments" description="Personal payout reports are not available yet." />,
+    },
+    {
+      path: '/settings', label: 'Settings',
+      element: <Settings account={user} onAccountChange={updateUsername} />,
+    },
+  ]
+  const routes = pages.filter(page => allowedPath(user, page.path))
 
-  return <div className="app-shell">
-    {menuOpen && <button className="drawer-backdrop" aria-label="Close navigation menu" onClick={closeMenu} />}
-    <header className="topbar">
-      <Link to="/" className="brand">Tuition Register</Link>
-      <nav id="main-navigation" className={menuOpen ? 'is-open' : ''} aria-label="Main navigation">
-        <button className="drawer-close" type="button" aria-label="Close navigation menu" onClick={closeMenu}>×</button>
-        {navigation.filter(([to]) => to !== '/settings' || hasSettings).map(([to, label]) => <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'} onClick={closeMenu}>{label}</NavLink>)}
-      </nav>
-      <div className="account-tools"><span className="group-label">{account.user.username}</span>{signOutButton}</div>
-      <button className="hamburger-button" type="button" aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'} aria-expanded={menuOpen} aria-controls="main-navigation" onClick={() => setMenuOpen(open => !open)}>{menuOpen ? '×' : '☰'}</button>
-    </header>
-    <main className="page-wrap">{logoutError}<Routes>
-      <Route path="/" element={<Dashboard notify={notify} />} />
-      <Route path="/teachers" element={<Teachers key={refresh} notify={notify} reload={reload} />} />
-      <Route path="/classes" element={<Classes key={refresh} notify={notify} reload={reload} />} />
-      <Route path="/students" element={<Students key={refresh} notify={notify} reload={reload} />} />
-      <Route path="/fees" element={<Fees notify={notify} />} />
-      <Route path="/settings" element={hasSettings
-        ? <Settings account={account.user} onAccountChange={username => setAccount(current => ({ ...current, user: { ...current.user, username } }))} />
-        : <p>Settings requires administrator access. <Link to="/">Return to dashboard</Link></p>} />
-      <Route path="*" element={<Dashboard notify={notify} />} />
-    </Routes></main>
+  if (!routes.length) return <main className="login-page">
+    <section className="login-card">
+      <h1>No access assigned</h1>
+      <p>Signed in as {user.username}.</p>
+      <p>Ask your administrator to check your account access.</p>
+      {logoutError}
+      <button className="primary-button login-submit" disabled={signingOut} onClick={signOut}>
+        {signingOut ? 'Signing out...' : 'Sign out'}
+      </button>
+    </section>
+  </main>
+
+  return <AppLayout account={user} routes={routes} onSignOut={signOut} signingOut={signingOut}>
+    {logoutError}
+    <Routes>
+      {routes.map(({ path, element }) => <Route key={path} path={path} element={element} />)}
+      <Route path="*" element={<RouteFallback pages={pages} home={routes[0]} />} />
+    </Routes>
     {toast && <div className="toast" role="status">{toast}</div>}
-  </div>
+  </AppLayout>
 }

@@ -7,6 +7,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase
 
 from tuition.models import Class, FeeRecord, Student, Teacher
+from tuition.models.audit import AuditEvent
 
 
 def set_up_clients(self):
@@ -62,6 +63,18 @@ class FeeWorkflowTests(APITestCase):
         self.assertEqual(data["unpaid_amount"], 0)
         self.assertEqual(data["unpaid_fees"], [])
         self.assertEqual(self.client.get("/api/fees/tracker/", self.period).data, [])
+
+    def test_office_cannot_view_teacher_payouts(self):
+        self.create_fee(status="Paid")
+        response = self.client.get("/api/fees/teacher-summary/", self.period)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "You do not have permission to perform this action."})
+
+    def test_deleting_a_fee_audits_its_original_identifier(self):
+        fee_id = self.create_fee()
+        self.assertEqual(self.client.delete(f"/api/fees/{fee_id}/").status_code, 204)
+        event = AuditEvent.objects.get(action="record.deleted")
+        self.assertEqual((event.entity, event.entity_id), ("FeeRecord", str(fee_id)))
 
     def test_payout_counts_each_payment_once_even_when_amounts_match(self):
         for count, student in enumerate(self.students, start=1):
@@ -127,4 +140,9 @@ class FeeWorkflowTests(APITestCase):
                 self.assertIn("detail", response.data)
                 self.assertTrue(type(obj).objects.filter(pk=obj.pk).exists())
         self.assertEqual(FeeRecord.objects.count(), 1)
+        self.assertFalse(AuditEvent.objects.filter(action="record.deleted").exists())
         self.assertEqual(self.client.delete(f"/api/students/{self.students[1].pk}/").status_code, 204)
+        event = AuditEvent.objects.get(action="record.deleted")
+        self.assertEqual(event.actor.username, "office")
+        self.assertEqual((event.entity, event.entity_id), ("Student", str(self.students[1].pk)))
+        self.assertEqual(event.changes, {})
