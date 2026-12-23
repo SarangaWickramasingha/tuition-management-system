@@ -5,7 +5,7 @@ import csv
 from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import connection
+from django.db import connection, transaction
 from django.http import HttpResponse, FileResponse
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAdminUser
@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 
 from tuition.models import Class, FeeRecord, Student, SystemSettings
 from tuition.serializers import SystemSettingsSerializer
+from tuition.services.audit import record_event
 
 
 class SystemSettingsView(APIView):
@@ -29,10 +30,38 @@ class SystemSettingsView(APIView):
         return self._update(request, partial=True)
 
     def _update(self, request, partial=False):
-        settings = SystemSettings.get_solo()
-        serializer = SystemSettingsSerializer(settings, data=request.data, partial=partial)
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
+        with transaction.atomic():
+            settings, _ = SystemSettings.objects.select_for_update().get_or_create(pk=1)
+            previous_rate = settings.commission_percentage
+            previous_currency = settings.currency
+            serializer = SystemSettingsSerializer(settings, data=request.data, partial=partial)
+            serializer.is_valid(raise_exception=True)
+            updated = serializer.save()
+
+            commission_changed = updated.commission_percentage != previous_rate
+            currency_changed = updated.currency != previous_currency
+            if commission_changed:
+                changes = {
+                    "commission_percentage": updated.commission_percentage,
+                    "previous_rate": previous_rate,
+                }
+                if currency_changed:
+                    changes["currency"] = updated.currency
+                record_event(
+                    actor=request.user,
+                    action="commission_updated",
+                    entity="SystemSettings",
+                    entity_id=updated.pk,
+                    changes=changes,
+                )
+            elif currency_changed:
+                record_event(
+                    actor=request.user,
+                    action="settings_updated",
+                    entity="SystemSettings",
+                    entity_id=updated.pk,
+                    changes={"currency": updated.currency},
+                )
         return Response(serializer.data)
 
 

@@ -1,3 +1,5 @@
+from rest_framework.permissions import BasePermission
+
 from tuition.models.account import TeacherAccount
 
 
@@ -32,3 +34,27 @@ def access_for(user):
 
 def allows(user, key):
     return key in access_for(user)["permissions"]
+
+
+class OfficeAccess(BasePermission):
+    def has_permission(self, request, view):
+        return allows(request.user, "office")
+
+
+class SettingsAccess(BasePermission):
+    def has_permission(self, request, view):
+        return allows(request.user, "settings")
+
+
+class FeeAccess(BasePermission):
+    office_actions = {
+        "list", "retrieve", "create", "update", "partial_update", "destroy",
+        "tracker", "record_payment", "metadata",
+    }
+
+    def has_permission(self, request, view):
+        # The current summary aggregates every teacher. Personal reports require
+        # a scoped query before calculating any totals.
+        if view.action == "teacher_summary":
+            return allows(request.user, "reports.all")
+        return view.action in self.office_actions and allows(request.user, "office")
