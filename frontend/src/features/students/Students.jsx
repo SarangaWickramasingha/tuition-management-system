@@ -1,8 +1,362 @@
 import { useState } from 'react'
 import { api } from '../../api'
-import { ActionLink, EmptyState, ErrorNotice, Field, PageHeading, SectionTitle, Table } from '../../components/Common'
-import { RecordForm } from '../../components/RecordForm'
+import {
+  ActionLink,
+  ConfirmModal,
+  EmptyState,
+  ErrorNotice,
+  Field,
+  Modal,
+  PageHeading,
+  SectionTitle,
+  Table,
+} from '../../components/Common'
 import { useLoad } from '../../hooks/useLoad'
+import {
+  buildStudentPatch,
+  createStudent,
+  deleteStudent,
+  normalizeClassIds,
+  patchStudent,
+} from './studentApi'
+
+const phonePattern = /^\+?[0-9][0-9\s-]*$/
+const studentIdPattern = /^[A-Za-z0-9_-]+$/
+const fieldNames = new Set(['student_id', 'full_name', 'grade', 'parent_phone', 'address', 'classes'])
+
+function parseServerErrors(error) {
+  const fieldErrors = {}
+  let formError = ''
+  try {
+    const payload = error?.payload || JSON.parse(error?.message || '{}')
+    const parsed = payload?.detail ? { non_field_errors: payload.detail } : (payload || {})
+    Object.entries(parsed).forEach(([key, value]) => {
+      const message = Array.isArray(value)
+        ? value.map(item => (typeof item === 'string' ? item : item?.message || String(item))).join(' ')
+        : String(value)
+      if (fieldNames.has(key)) fieldErrors[key] = message
+      else formError += `${formError ? ' ' : ''}${message}`
+    })
+  } catch {
+    formError = error?.message || 'Unable to save student.'
+  }
+  return { fieldErrors, formError }
+}
+
+function validateStudentForm(values, incompatible) {
+  const next = {}
+  const studentId = (values.student_id || '').trim()
+  const fullName = (values.full_name || '').trim()
+  const grade = (values.grade || '').trim()
+  const parentPhone = (values.parent_phone || '').trim()
+  const address = (values.address || '').trim()
+
+  if (!studentId) next.student_id = 'Student ID is required.'
+  else if (studentId.length < 2) next.student_id = 'Student ID must be at least 2 characters.'
+  else if (studentId.length > 20) next.student_id = 'Student ID cannot exceed 20 characters.'
+  else if (!studentIdPattern.test(studentId)) next.student_id = 'Use letters, numbers, hyphens, or underscores only.'
+
+  if (!fullName) next.full_name = 'Full name is required.'
+  else if (fullName.length < 2) next.full_name = 'Full name must be at least 2 characters.'
+  else if (fullName.length > 120) next.full_name = 'Full name cannot exceed 120 characters.'
+
+  if (!grade) next.grade = 'Grade is required.'
+
+  const digits = parentPhone.replace(/\D/g, '')
+  if (!parentPhone) next.parent_phone = 'Guardian phone is required.'
+  else if (parentPhone.length > 20) next.parent_phone = 'Guardian phone cannot exceed 20 characters.'
+  else if (!phonePattern.test(parentPhone) || digits.length < 9 || digits.length > 15) {
+    next.parent_phone = 'Enter a phone number with 9–15 digits.'
+  }
+
+  if (address.length > 255) next.address = 'Address cannot exceed 255 characters.'
+  if (incompatible.length) next.classes = 'Resolve classes outside this grade.'
+
+  return next
+}
+
+function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onClose }) {
+  const editing = Boolean(initial?.id)
+  const [values, setValues] = useState(() => ({
+    student_id: initial?.student_id || '',
+    full_name: initial?.full_name || '',
+    grade: initial?.grade || '',
+    parent_phone: initial?.parent_phone || '',
+    address: initial?.address || '',
+  }))
+  const [selectedIds, setSelectedIds] = useState(() => normalizeClassIds(initial?.classes))
+  const [errors, setErrors] = useState({})
+  const [formError, setFormError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [confirm, setConfirm] = useState('')
+
+  const classById = new Map((classes || []).map(item => [Number(item.id), item]))
+  const selectedSet = new Set(selectedIds)
+  const eligibleClasses = (classes || []).filter(item => values.grade && item.grade === values.grade)
+  const incompatibleClasses = selectedIds
+    .map(id => classById.get(id))
+    .filter(item => item && values.grade && item.grade !== values.grade)
+  const extraSelectedIds = selectedIds.filter(id => !classById.has(id))
+
+  function updateField(key, value) {
+    setValues(current => ({ ...current, [key]: value }))
+    setErrors(current => ({ ...current, [key]: '', ...(key === 'grade' ? { classes: '' } : {}) }))
+    setFormError('')
+  }
+
+  function toggleClass(classId) {
+    const id = Number(classId)
+    setSelectedIds(current => (current.includes(id) ? current.filter(item => item !== id) : [...current, id]))
+    setErrors(current => ({ ...current, classes: '' }))
+    setFormError('')
+  }
+
+  function removeIncompatible() {
+    const badIds = new Set(incompatibleClasses.map(item => Number(item.id)))
+    setSelectedIds(current => current.filter(id => !badIds.has(id)))
+    setErrors(current => ({ ...current, classes: '' }))
+    setFormError('')
+  }
+
+  function submit(event) {
+    event.preventDefault()
+    setFormError('')
+    const nextErrors = validateStudentForm(values, incompatibleClasses)
+    setErrors(nextErrors)
+    if (Object.keys(nextErrors).length === 0) setConfirm('save')
+  }
+
+  async function confirmSave() {
+    setSaving(true)
+    try {
+      if (editing) {
+        const patch = buildStudentPatch(initial, values, selectedIds)
+        await patchStudent(initial.id, patch)
+      } else {
+        await createStudent(values, selectedIds)
+      }
+      onSaved(editing)
+      onClose()
+    } catch (saveError) {
+      const mapped = parseServerErrors(saveError)
+      setErrors(mapped.fieldErrors)
+      setFormError(mapped.formError)
+      setConfirm('')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function confirmDelete() {
+    setSaving(true)
+    try {
+      await deleteStudent(initial.id)
+      onDeleted()
+      onClose()
+    } catch (deleteError) {
+      const mapped = parseServerErrors(deleteError)
+      setErrors(mapped.fieldErrors)
+      setFormError(mapped.formError)
+      setConfirm('')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const displayName = values.full_name.trim() || initial?.full_name || 'this student'
+  const confirmMessage = confirm === 'delete'
+    ? `Are you sure you want to delete ${displayName}? This action cannot be undone.`
+    : editing
+      ? `Are you sure you want to save changes to ${displayName}?`
+      : `Are you sure you want to register ${displayName}?`
+
+  return <>
+    <Modal title={editing ? 'Edit student' : 'Register student'} onClose={onClose}>
+      <form onSubmit={submit} className="record-form" noValidate>
+        <div className="form-grid">
+          <Field label="Student ID">
+            <input
+              required
+              aria-invalid={Boolean(errors.student_id)}
+              maxLength={20}
+              value={values.student_id}
+              onChange={event => updateField('student_id', event.target.value)}
+            />
+            {errors.student_id && <small className="field-error" role="alert">{errors.student_id}</small>}
+          </Field>
+
+          <Field label="Full name">
+            <input
+              required
+              aria-invalid={Boolean(errors.full_name)}
+              maxLength={120}
+              value={values.full_name}
+              onChange={event => updateField('full_name', event.target.value)}
+            />
+            {errors.full_name && <small className="field-error" role="alert">{errors.full_name}</small>}
+          </Field>
+
+          <Field label="Grade">
+            <select
+              required
+              aria-invalid={Boolean(errors.grade)}
+              value={values.grade}
+              onChange={event => updateField('grade', event.target.value)}
+            >
+              <option value="">Select grade</option>
+              {gradeOptions.map(option => <option key={option} value={option}>{option}</option>)}
+            </select>
+            {errors.grade && <small className="field-error" role="alert">{errors.grade}</small>}
+          </Field>
+
+          <Field label="Guardian phone">
+            <input
+              required
+              type="tel"
+              aria-invalid={Boolean(errors.parent_phone)}
+              maxLength={20}
+              value={values.parent_phone}
+              onChange={event => updateField('parent_phone', event.target.value)}
+            />
+            {errors.parent_phone && <small className="field-error" role="alert">{errors.parent_phone}</small>}
+          </Field>
+
+          <Field label="Address" className="span-2">
+            <input
+              maxLength={255}
+              value={values.address}
+              onChange={event => updateField('address', event.target.value)}
+            />
+            {errors.address && <small className="field-error" role="alert">{errors.address}</small>}
+          </Field>
+
+          {editing && initial.joined_date && (
+            <div className="field span-2">
+              <span>Registration date</span>
+              <div style={{ color: 'var(--muted)', fontSize: '15px', padding: '4px 0' }}>{initial.joined_date}</div>
+            </div>
+          )}
+
+          <fieldset
+            className="field span-2"
+            style={{ border: '1px solid var(--line)', borderRadius: '9px', padding: '12px 14px', margin: 0 }}
+          >
+            <legend style={{ padding: '0 6px', fontWeight: 700, fontSize: '13px', color: '#174d40' }}>
+              Enrolled classes (same grade)
+            </legend>
+
+            {incompatibleClasses.length > 0 && (
+              <div className="form-error" role="alert" style={{ marginBottom: '10px' }}>
+                <div>
+                  Incompatible classes for {values.grade}:{' '}
+                  {incompatibleClasses.map(item => `${item.class_name} (${item.grade})`).join(', ')}.
+                  {' '}Uncheck or remove them before saving.
+                </div>
+                <button
+                  type="button"
+                  className="text-action"
+                  style={{ marginTop: '6px', color: '#973b32', textDecoration: 'underline', minHeight: '44px' }}
+                  onClick={removeIncompatible}
+                >
+                  Remove incompatible classes
+                </button>
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gap: '8px' }}>
+              {incompatibleClasses.map(item => (
+                <label
+                  key={item.id}
+                  style={{ display: 'flex', alignItems: 'center', gap: '10px', minHeight: '44px', color: '#973b32', fontWeight: 600, fontSize: '15px' }}
+                >
+                  <input
+                    type="checkbox"
+                    style={{ width: '18px', height: '18px', minHeight: '18px', flex: 'none' }}
+                    checked={selectedSet.has(Number(item.id))}
+                    onChange={() => toggleClass(item.id)}
+                  />
+                  <span>{item.class_name} · {item.grade} (outside {values.grade})</span>
+                </label>
+              ))}
+
+              {eligibleClasses.map(item => (
+                <label
+                  key={item.id}
+                  style={{ display: 'flex', alignItems: 'center', gap: '10px', minHeight: '44px', color: '#173f36', fontWeight: 500, fontSize: '15px' }}
+                >
+                  <input
+                    type="checkbox"
+                    style={{ width: '18px', height: '18px', minHeight: '18px', flex: 'none' }}
+                    checked={selectedSet.has(Number(item.id))}
+                    onChange={() => toggleClass(item.id)}
+                  />
+                  <span>{item.class_name} · {item.grade}</span>
+                </label>
+              ))}
+
+              {extraSelectedIds.map(id => (
+                <label
+                  key={`extra-${id}`}
+                  style={{ display: 'flex', alignItems: 'center', gap: '10px', minHeight: '44px', color: '#173f36', fontWeight: 500, fontSize: '15px' }}
+                >
+                  <input
+                    type="checkbox"
+                    style={{ width: '18px', height: '18px', minHeight: '18px', flex: 'none' }}
+                    checked
+                    onChange={() => toggleClass(id)}
+                  />
+                  <span>Class #{id}</span>
+                </label>
+              ))}
+
+              {!values.grade && (
+                <p style={{ margin: '4px 0', color: 'var(--muted)', fontSize: '14px', fontWeight: 400 }}>
+                  Choose a grade to view eligible classes. You can also register without classes.
+                </p>
+              )}
+
+              {values.grade && eligibleClasses.length === 0 && incompatibleClasses.length === 0 && extraSelectedIds.length === 0 && (
+                <p style={{ margin: '4px 0', color: 'var(--muted)', fontSize: '14px', fontWeight: 400 }}>
+                  No classes scheduled for {values.grade} yet. You can save without classes.
+                </p>
+              )}
+            </div>
+
+            {errors.classes && <small className="field-error" role="alert">{errors.classes}</small>}
+          </fieldset>
+        </div>
+
+        {formError && <p className="form-error" role="alert">{formError}</p>}
+
+        <div className="form-footer">
+          {editing && (
+            <button type="button" className="danger-link" onClick={() => setConfirm('delete')}>
+              Delete
+            </button>
+          )}
+          <div className="form-actions">
+            <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
+            <button type="submit" className="primary-button compact">
+              {editing ? 'Save changes' : 'Continue'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </Modal>
+
+    {confirm && (
+      <ConfirmModal
+        title={confirm === 'delete' ? 'Confirm deletion' : 'Confirm changes'}
+        message={confirmMessage}
+        confirmLabel={confirm === 'delete' ? 'Delete record' : editing ? 'Save changes' : 'Confirm and save'}
+        danger={confirm === 'delete'}
+        busy={saving}
+        onConfirm={confirm === 'delete' ? confirmDelete : confirmSave}
+        onCancel={() => setConfirm('')}
+      />
+    )}
+  </>
+}
 
 export default function Students({ notify, reload }) {
   const { data: rows, error, busy, run } = useLoad(api.students)
@@ -10,42 +364,107 @@ export default function Students({ notify, reload }) {
   const [search, setSearch] = useState('')
   const [grade, setGrade] = useState('All')
   const [editing, setEditing] = useState(null)
-  const gradeOptions = [...Array.from({ length: 13 }, (_, index) => `Grade ${index + 1}`), ...new Set((rows || []).map(row => row.grade).filter(value => !/^Grade (?:[1-9]|1[0-3])$/.test(value)))]
-  const filtered = (rows || []).filter(student => (grade === 'All' || student.grade === grade) && (!search || `${student.full_name} ${student.student_id}`.toLowerCase().includes(search.toLowerCase())))
-  const fields = [
-    { name: 'student_id', label: 'Student ID', required: true, minLength: 2, maxLength: 20, pattern: /^[A-Za-z0-9_-]+$/, patternMessage: 'Use letters, numbers, hyphens, or underscores only.' },
-    { name: 'full_name', label: 'Full name', required: true, minLength: 2, maxLength: 120 },
-    { name: 'grade', label: 'Grade', required: true, minLength: 1, maxLength: 50, type: 'select', options: gradeOptions },
-    { name: 'parent_phone', label: 'Guardian phone', type: 'tel', required: true, maxLength: 20 },
-    { name: 'address', label: 'Address', required: false, maxLength: 255, wide: true },
-    { name: 'classes', label: 'Enrolled classes (same grade)', type: 'select', multiple: true, options: values => (classes || []).filter(item => item.grade === values.grade || (editing?.classes || []).includes(item.id)).map(item => ({ value: item.id, label: `${item.class_name} · ${item.grade}` })), required: false, wide: true },
-  ]
 
-  async function save(values) {
-    await api.save('students', editing?.id, { student_id: values.student_id, full_name: values.full_name, grade: values.grade, parent_phone: values.parent_phone, address: values.address, classes: values.classes || [] })
-    notify(editing ? 'Student updated' : 'Student registered')
-    reload()
+  const gradeOptions = [
+    ...Array.from({ length: 13 }, (_, index) => `Grade ${index + 1}`),
+    ...new Set((rows || []).map(row => row.grade).filter(value => !/^Grade (?:[1-9]|1[0-3])$/.test(value))),
+  ]
+  const filtered = (rows || []).filter(student => (
+    (grade === 'All' || student.grade === grade) &&
+    (!search || `${student.full_name} ${student.student_id}`.toLowerCase().includes(search.trim().toLowerCase()))
+  ))
+  const hasFilters = Boolean(search.trim()) || grade !== 'All'
+
+  function handleSaved(wasEditing) {
+    notify(wasEditing ? 'Student updated' : 'Student registered')
+    reload?.()
     run()
   }
 
-  async function remove() {
-    await api.remove('students', editing.id)
+  function handleDeleted() {
     notify('Student deleted')
-    reload()
+    reload?.()
     run()
   }
 
   return <>
-    <PageHeading title="Students" description="Find a student and manage their class enrollments." action="Register student" onAction={() => setEditing({})} />
+    <PageHeading
+      title="Students"
+      description="Find a student and manage their class enrollments."
+      action="Register student"
+      onAction={() => setEditing({})}
+    />
+
     <div className="filters student-filters">
-      <Field label="Search by name or ID"><input placeholder="Search students" value={search} onChange={event => setSearch(event.target.value)} /></Field>
-      <Field label="Grade"><select value={grade} onChange={event => setGrade(event.target.value)}><option>All</option>{gradeOptions.map(option => <option key={option}>{option}</option>)}</select></Field>
+      <Field label="Search by name or ID">
+        <input
+          placeholder="Search students"
+          value={search}
+          onChange={event => setSearch(event.target.value)}
+        />
+      </Field>
+      <Field label="Grade">
+        <select value={grade} onChange={event => setGrade(event.target.value)}>
+          <option value="All">All</option>
+          {gradeOptions.map(option => <option key={option} value={option}>{option}</option>)}
+        </select>
+      </Field>
     </div>
+
     <SectionTitle title="Student directory" count={filtered.length} />
     <ErrorNotice error={error} onRetry={run} />
-    {busy ? <EmptyState>Loading students…</EmptyState> : filtered.length
-      ? <Table headers={['Student', 'Student ID', 'Grade', 'Guardian phone', 'Address', 'Registration date', 'Enrolled classes', 'Action']}>{filtered.map(row => <tr key={row.id}><td className="strong">{row.full_name}</td><td>{row.student_id}</td><td>{row.grade}</td><td>{row.parent_phone}</td><td>{row.address}</td><td>{row.joined_date}</td><td>{(row.class_names || []).join(', ') || '—'}</td><td><ActionLink onClick={() => setEditing({ ...row, classes: row.classes || [] })}>Edit student</ActionLink></td></tr>)}</Table>
-      : <EmptyState>No students match your search.</EmptyState>}
-    {editing !== null && <RecordForm title={editing.id ? 'Edit student' : 'Register student'} initial={editing} fields={fields} onSave={save} onDelete={editing.id ? remove : null} onClose={() => setEditing(null)} />}
+
+    {busy ? (
+      <EmptyState>Loading students…</EmptyState>
+    ) : filtered.length ? (
+      <Table headers={['Student', 'Grade', 'Guardian phone', 'Address', 'Registration date', 'Enrolled classes', 'Action']}>
+        {filtered.map(row => (
+          <tr key={row.id}>
+            <td>
+              <span className="strong" style={{ display: 'block', color: '#122c27', fontWeight: 700 }}>{row.full_name}</span>
+              <span style={{ display: 'block', fontSize: '13px', color: 'var(--muted)' }}>{row.student_id}</span>
+            </td>
+            <td>{row.grade}</td>
+            <td>{row.parent_phone}</td>
+            <td>{row.address || '—'}</td>
+            <td>{row.joined_date || '—'}</td>
+            <td>{(row.class_names || []).join(', ') || '—'}</td>
+            <td>
+              <ActionLink onClick={() => setEditing({ ...row, classes: row.classes || [] })}>
+                Edit student
+              </ActionLink>
+            </td>
+          </tr>
+        ))}
+      </Table>
+    ) : hasFilters ? (
+      <EmptyState>
+        <p style={{ margin: '0 0 12px' }}>No students match these filters.</p>
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => {
+            setSearch('')
+            setGrade('All')
+          }}
+        >
+          Clear filters
+        </button>
+      </EmptyState>
+    ) : (
+      <EmptyState>No students registered yet.</EmptyState>
+    )}
+
+    {editing !== null && (
+      <StudentForm
+        key={editing.id ?? 'new'}
+        initial={editing}
+        classes={classes || []}
+        gradeOptions={gradeOptions}
+        onSaved={handleSaved}
+        onDeleted={handleDeleted}
+        onClose={() => setEditing(null)}
+      />
+    )}
   </>
 }
