@@ -1,12 +1,18 @@
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.db import IntegrityError, transaction
 from django.test import override_settings
-from rest_framework.test import APITestCase
+from rest_framework.request import Request
+from rest_framework.test import APIClient, APIRequestFactory, APITestCase
 
-from tuition.models import Class, Student, Teacher
+from tuition.models import Class, FeeRecord, Student, Teacher
+from tuition.models.account import TeacherAccount
+from tuition.pagination import list_response
+from tuition.selectors.students import student_queryset
+from tuition.serializers import FeeRecordSerializer
 
 
 @override_settings(
@@ -188,3 +194,141 @@ class StudentEnrollmentTests(APITestCase):
             raced = self.create_student(student_id="st07", full_name="Raced Student")
         self.assertEqual(raced.status_code, 400)
         self.assertIn("student_id", raced.data)
+
+    def test_unpaged_list_preserves_array_response_with_search_and_grade_filters(self):
+        created = self.create_student(student_id="ST07", full_name="Test Student", grade="Grade 10")
+        self.create_student(student_id="ST08", full_name="Other Student", grade="Grade 11")
+
+        response = self.client.get("/api/students/", {"grade": "Grade 10", "search": "ST07"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIsInstance(response.data, list)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["id"], created.data["id"])
+        self.assertEqual(response.data[0]["student_id"], "ST07")
+
+    def test_opt_in_pagination_splits_55_students_into_20_20_15_without_duplicates(self):
+        students = [
+            Student(
+                student_id=f"ST{index:03d}",
+                full_name="Same Name" if index <= 10 else f"Student {index:03d}",
+                grade="Grade 10",
+                parent_phone=f"077000{index:04d}",
+            )
+            for index in range(1, 56)
+        ]
+        Student.objects.bulk_create(students)
+
+        seen_ids = []
+        expected_lengths = {1: 20, 2: 20, 3: 15}
+        for page_num, expected_len in expected_lengths.items():
+            response = self.client.get("/api/students/", {"page": page_num, "page_size": 20})
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(response.data["count"], 55)
+            self.assertEqual(len(response.data["results"]), expected_len)
+            if page_num == 1:
+                self.assertIsNone(response.data["previous"])
+                self.assertIsNotNone(response.data["next"])
+            elif page_num == 3:
+                self.assertIsNotNone(response.data["previous"])
+                self.assertIsNone(response.data["next"])
+            seen_ids.extend(row["id"] for row in response.data["results"])
+
+        self.assertEqual(len(seen_ids), 55)
+        self.assertEqual(len(set(seen_ids)), 55)
+
+        exhausted = self.client.get("/api/students/", {"page": 4, "page_size": 20})
+        self.assertEqual(exhausted.status_code, 404)
+
+    def test_empty_page_1_succeeds_and_invalid_page_params_return_400(self):
+        empty = self.client.get("/api/students/", {"search": "NoSuchStudent", "page": 1, "page_size": 20})
+        self.assertEqual(empty.status_code, 200)
+        self.assertEqual(empty.data, {"count": 0, "next": None, "previous": None, "results": []})
+
+        invalid_cases = [
+            ({"page": "0"}, "page"),
+            ({"page": "-1"}, "page"),
+            ({"page": "abc"}, "page"),
+            ({"page": ""}, "page"),
+            ({"page": "1234567890"}, "page"),
+            ({"page_size": "0"}, "page_size"),
+            ({"page_size": "abc"}, "page_size"),
+            ({"page_size": "101"}, "page_size"),
+        ]
+        for params, field in invalid_cases:
+            with self.subTest(params=params):
+                response = self.client.get("/api/students/", params)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.data)
+
+    def test_list_response_include_total_covers_full_filtered_queryset(self):
+        student = Student.objects.create(
+            student_id="ST99",
+            full_name="Fee Student",
+            grade="Grade 10",
+            parent_phone="0770000099",
+        )
+        student.classes.add(self.g10_maths)
+        fees = []
+        for idx in range(55):
+            year = 2020 + (idx // 12)
+            month = (idx % 12) + 1
+            fees.append(
+                FeeRecord(
+                    student=student,
+                    tuition_class=self.g10_maths,
+                    month=month,
+                    year=year,
+                    amount=Decimal("100.00"),
+                )
+            )
+        FeeRecord.objects.bulk_create(fees)
+        queryset = FeeRecord.objects.select_related("student", "tuition_class").order_by("pk")
+
+        factory = APIRequestFactory()
+
+        class DummyView:
+            def __init__(self, req):
+                self.request = req
+
+            def get_serializer(self, instance, many=False):
+                return FeeRecordSerializer(instance, many=many)
+
+        for page_num, expected_len in [(1, 20), (2, 20), (3, 15)]:
+            req = Request(factory.get("/api/fees/", {"page": page_num, "page_size": 20}))
+            response = list_response(DummyView(req), queryset, include_total=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data["count"], 55)
+            self.assertEqual(len(response.data["results"]), expected_len)
+            self.assertEqual(response.data["total_amount"], "5500.00")
+
+    def test_teacher_and_unassigned_accounts_are_denied_student_access(self):
+        created = self.create_student(student_id="ST07", classes=[self.g10_maths.pk])
+        student_pk = created.data["id"]
+
+        users = get_user_model().objects
+        teacher_user = users.create_user(username="linked_teacher")
+        TeacherAccount.objects.create(user=teacher_user, teacher=self.teacher)
+        unassigned_user = users.create_user(username="no_role_user")
+
+        self.assertEqual(student_queryset(teacher_user).count(), 0)
+        self.assertEqual(student_queryset(unassigned_user).count(), 0)
+
+        for user in (teacher_user, unassigned_user):
+            client = APIClient()
+            client.force_authenticate(user)
+            with self.subTest(username=user.username):
+                self.assertEqual(client.get("/api/students/").status_code, 403)
+                self.assertEqual(client.get("/api/students/", {"page": 1, "page_size": 20}).status_code, 403)
+                self.assertEqual(client.get(f"/api/students/{student_pk}/").status_code, 403)
+                self.assertEqual(client.get(f"/api/students/{student_pk}/fees/").status_code, 403)
+                self.assertEqual(
+                    client.patch(f"/api/students/{student_pk}/", {"full_name": "Blocked"}, format="json").status_code,
+                    403,
+                )
+                self.assertEqual(client.delete(f"/api/students/{student_pk}/").status_code, 403)
+
+        admin_user = users.create_user(username="admin_students", is_staff=True)
+        admin_user.groups.add(Group.objects.get_or_create(name="Administrators")[0])
+        admin_client = APIClient()
+        admin_client.force_authenticate(admin_user)
+        self.assertEqual(admin_client.get("/api/students/", {"page": 1, "page_size": 20}).status_code, 200)
