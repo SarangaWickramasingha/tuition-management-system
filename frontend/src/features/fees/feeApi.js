@@ -1,5 +1,15 @@
 import { freshGet, request } from '../../api/client.js'
 
+export function feeFilters(status, classId, fromPeriod, toPeriod) {
+  if (fromPeriod && toPeriod && fromPeriod > toPeriod) return null
+  const filters = {}
+  if (status !== 'All') filters.status = status
+  if (classId !== 'All') filters.class_id = Number(classId)
+  if (fromPeriod) filters.from_period = fromPeriod
+  if (toPeriod) filters.to_period = toPeriod
+  return filters
+}
+
 export function createCharge(student, course, period, amount) {
   const [year, month] = period.split('-').map(Number)
   const body = {

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../../api'
 import { ActionLink, EmptyState, ErrorNotice, Field, Modal, PageHeading, StatusBadge, Table } from '../../components/Common'
@@ -6,7 +6,9 @@ import { AddFee, ConfirmPayment } from './FeeDialogs'
 import { useLoad } from '../../hooks/useLoad'
 import { monthNames, billing, localDate, money, amountLabel, dueDate } from '../../utils/formatters'
 import TeacherSummary from './TeacherSummary'
-import { getFee } from './feeApi'
+import { feeFilters, getFee } from './feeApi'
+import { usePagedList } from '../../hooks/usePagedList'
+import PageControls from '../../components/PageControls'
 
 export default function Fees({ notify }) {
   const [params, setParams] = useSearchParams()
@@ -21,7 +23,8 @@ export default function Fees({ notify }) {
   const [confirmPayment, setConfirmPayment] = useState(null)
   const [detailError, setDetailError] = useState('')
   const [detailBusy, setDetailBusy] = useState(false)
-  const { data: rows, error, busy, run } = useLoad(api.fees)
+  const filters = feeFilters(status, classId, fromPeriod, toPeriod)
+  const [registerVersion, setRegisterVersion] = useState(0)
   const classes = useLoad(api.classes)
   const currentMonth = localDate().slice(0, 7)
 
@@ -40,7 +43,7 @@ export default function Fees({ notify }) {
     setAdding(false)
     setConfirmPayment(null)
     notify(message)
-    run()
+    setRegisterVersion(value => value + 1)
   }
 
   async function openDetail(fee) {
@@ -56,14 +59,6 @@ export default function Fees({ notify }) {
     }
   }
 
-  const shown = (rows || []).filter(fee => {
-    const period = dueDate(fee).slice(0, 7)
-    return (status === 'All' || fee.status === status)
-      && (classId === 'All' || fee.tuition_class === Number(classId))
-      && (!fromPeriod || period >= fromPeriod)
-      && (!toPeriod || period <= toPeriod)
-  })
-  const totalCents = shown.reduce((sum, fee) => sum + Math.round(Number(fee.amount) * 100), 0)
   const invalidRange = fromPeriod && toPeriod && fromPeriod > toPeriod
 
   return <>
@@ -89,24 +84,7 @@ export default function Fees({ notify }) {
       </div>
       <ErrorNotice error={classes.error} onRetry={classes.run} />
       {invalidRange ? <p className="form-error" role="alert">Choose an end month on or after the start month.</p>
-        : error ? <ErrorNotice error={error} onRetry={run} />
-        : busy ? <EmptyState>Loading fee records…</EmptyState>
-        : <>
-          <div className="section-title fee-total">
-            <h2>Fee register</h2>
-            <span>{shown.length} {shown.length === 1 ? 'record' : 'records'} · <strong>{money(totalCents / 100)}</strong></span>
-          </div>
-          {shown.length ? <Table headers={['Student', 'Class', 'Billing period', 'Due from', 'Amount (LKR)', 'Status', 'Paid date', 'Action']}>
-            {shown.map(fee => <tr key={fee.id}>
-              <td className="strong">{fee.student_name}</td><td>{fee.class_name}</td>
-              <td>{billing(fee)}</td><td>{dueDate(fee)}</td><td className="strong">{amountLabel(fee.amount)}</td>
-              <td><StatusBadge status={fee.status} /></td><td>{fee.paid_date || '—'}</td>
-              <td>{fee.status === 'Unpaid'
-                ? <ActionLink onClick={() => setConfirmPayment(fee)}>Mark paid</ActionLink>
-                : <ActionLink onClick={() => openDetail(fee)}>View record</ActionLink>}</td>
-            </tr>)}
-          </Table> : <EmptyState>{rows?.length ? 'No fees match these filters.' : 'No fees recorded yet. Add a fee record to get started.'}</EmptyState>}
-        </>}
+        : <FeeRegister reloadToken={registerVersion} filters={filters} onConfirm={setConfirmPayment} onOpenDetail={openDetail} />}
       {adding && <AddFee classList={classes} initialClass={classId}
         initialPeriod={fromPeriod || toPeriod || currentMonth} onClose={() => setAdding(false)} onSaved={() => saved('Fee record created')} />}
       {confirmPayment && <ConfirmPayment fee={confirmPayment} onClose={() => setConfirmPayment(null)}
@@ -129,5 +107,32 @@ export default function Fees({ notify }) {
       </div>
       {teacherPeriod && <TeacherSummary key={teacherPeriod} period={teacherPeriod} />}
     </>}
+  </>
+}
+
+function FeeRegister({ filters, reloadToken, onConfirm, onOpenDetail }) {
+  const { data, error, busy, page, setPage, reload } = usePagedList('/fees/', filters, 20)
+  useEffect(() => {
+    if (reloadToken > 0) reload()
+  }, [reloadToken, reload])
+  const rows = data?.results || []
+  if (error) return <ErrorNotice error={error} onRetry={reload} />
+  if (busy && !data) return <EmptyState>Loading fee records…</EmptyState>
+  return <>
+    <div className="section-title fee-total">
+      <h2>Fee register</h2>
+      <span>{data?.count || 0} {(data?.count || 0) === 1 ? 'record' : 'records'} · <strong>{money(data?.total_amount || 0)}</strong></span>
+    </div>
+    {rows.length ? <Table headers={['Student', 'Class', 'Billing period', 'Due from', 'Amount (LKR)', 'Status', 'Paid date', 'Action']}>
+      {rows.map(fee => <tr key={fee.id}>
+        <td className="strong">{fee.student_name}</td><td>{fee.class_name}</td>
+        <td>{billing(fee)}</td><td>{dueDate(fee)}</td><td className="strong">{amountLabel(fee.amount)}</td>
+        <td><StatusBadge status={fee.status} /></td><td>{fee.paid_date || '—'}</td>
+        <td>{fee.status === 'Unpaid'
+          ? <ActionLink onClick={() => onConfirm(fee)}>Mark paid</ActionLink>
+          : <ActionLink onClick={() => onOpenDetail(fee)}>View record</ActionLink>}</td>
+      </tr>)}
+    </Table> : <EmptyState>{data?.count ? 'No fees on this page.' : 'No fees match these filters. Add a fee record to get started.'}</EmptyState>}
+    <PageControls page={page} count={data?.count || 0} busy={busy} onPageChange={setPage} />
   </>
 }

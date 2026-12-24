@@ -83,3 +83,56 @@ class ChargeCreationTests(APITestCase):
         fee = FeeRecord.objects.get(pk=fee_id)
         self.assertEqual(fee.status, FeeRecord.Status.UNPAID)
         self.assertIsNone(fee.paid_date)
+
+
+@override_settings(
+    SECURE_SSL_REDIRECT=False,
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class FeeRegisterPagingTests(APITestCase):
+    def setUp(self):
+        user = get_user_model().objects.create_user("fee-register-office")
+        user.groups.add(Group.objects.get_or_create(name="Office")[0])
+        self.client.force_authenticate(user)
+        teacher = Teacher.objects.create(
+            name="Register Teacher", email="register@example.test", phone="0770000003", subject="Maths",
+        )
+        self.course = Class.objects.create(
+            class_name="Register Maths", grade="Grade 10", day_of_week="Monday",
+            time="15:00", monthly_fee="100.00", teacher=teacher,
+        )
+        self.students = [
+            Student.objects.create(
+                student_id=f"RG{index:03d}", full_name=f"Register Student {index:02d}",
+                grade="Grade 10", parent_phone="0770000004",
+            )
+            for index in range(55)
+        ]
+        for index, student in enumerate(self.students):
+            month, year = ((12, 2026) if index % 2 == 0 else (1, 2027))
+            FeeRecord.objects.create(
+                student=student, tuition_class=self.course, month=month, year=year,
+                amount=Decimal("100.00"), status=FeeRecord.Status.UNPAID,
+            )
+
+    def test_paged_register_keeps_full_filtered_total_across_december(self):
+        pages = [
+            self.client.get(f"/api/fees/?from_period=2026-12&to_period=2027-01&page={page}&page_size=20")
+            for page in (1, 2, 3)
+        ]
+        self.assertEqual([response.status_code for response in pages], [200, 200, 200])
+        self.assertEqual([len(response.data["results"]) for response in pages], [20, 20, 15])
+        for response in pages:
+            self.assertEqual(response.data["count"], 55)
+            self.assertEqual(response.data["total_amount"], "5500.00")
+        self.assertEqual(pages[0].data["results"][0]["year"], 2027)
+
+    def test_reversed_and_invalid_period_ranges_return_400(self):
+        for query in (
+            "from_period=2027-01&to_period=2026-12",
+            "from_period=2026-13",
+            "to_period=1999-12",
+        ):
+            with self.subTest(query=query):
+                response = self.client.get(f"/api/fees/?{query}&page=1&page_size=20")
+                self.assertEqual(response.status_code, 400)

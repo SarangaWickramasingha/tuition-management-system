@@ -11,6 +11,8 @@ from . import reports
 from tuition.models import Class, FeeRecord, Student
 from tuition.serializers import FeeRecordSerializer
 from tuition.permissions import allows
+from tuition.pagination import list_response
+from tuition.selectors.fees import fee_queryset
 from tuition.services.payments import PaymentConflict, confirm_payment, create_charge
 
 
@@ -36,6 +38,10 @@ class FeeRecordViewSet(viewsets.ModelViewSet):
             value = self.request.query_params.get(key)
             if value: qs = qs.filter(**{field: value})
         return qs
+
+    def list(self, request, *args, **kwargs):
+        queryset = fee_queryset(request.user, request.query_params)
+        return list_response(self, queryset, include_total=True)
 
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop("partial", False)
