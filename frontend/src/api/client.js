@@ -1,4 +1,4 @@
-import { cachedGet, cacheKeyFor, clearResponseCache, invalidateAfterMutation, peek } from './cache.js'
+import { cachedGet, clearResponseCache, invalidateAfterMutation, peek } from './cache.js'
 
 const API = import.meta.env.VITE_API_URL || '/api'
 let csrfTokenValue = ''
@@ -96,7 +96,7 @@ async function sendRequest(path, options, method) {
 
 function cachedLoader(pathForArgs) {
   const loader = (...args) => request(pathForArgs(...args))
-  loader.cacheKey = (...args) => cacheKeyFor(pathForArgs(...args))
+  loader.cacheKey = (...args) => pathForArgs(...args)
   loader.getCachedData = (...args) => peek(pathForArgs(...args))
   return loader
 }

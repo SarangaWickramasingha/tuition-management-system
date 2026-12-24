@@ -3,7 +3,7 @@ import { act, cleanup, render, renderHook, screen, within } from '@testing-libra
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import App from '../App'
-import { api, freshGet, request } from '../api'
+import { api, freshGet, request, subscribeToCacheUpdates } from '../api'
 import { cachedGet, clearResponseCache, peek } from '../api/cache'
 import { useLoad } from '../hooks/useLoad'
 import { allowedPath, can } from '../features/auth/session'
@@ -348,6 +348,25 @@ test('paged keys vary by every filter and page and share equivalent in-flight re
   expect(pages).toEqual([page(1), page(1), page(2), page(3)])
   expect(fetch).toHaveBeenCalledTimes(3)
   expect(api.students.getCachedData('?page=2&class=1')).toEqual(page(2))
+})
+
+test('a stale paged lookup refreshes subscribers by their original request URL', async () => {
+  const path = '/students/?search=Ann&page=1&page_size=20'
+  const stale = { count: 1, results: [{ id: 1 }] }
+  const current = { count: 1, results: [{ id: 2 }] }
+  const clock = vi.spyOn(Date, 'now')
+  const listener = vi.fn()
+  const unsubscribe = subscribeToCacheUpdates(listener)
+  try {
+    await cachedGet('/students/?page=1&page_size=20&search=Ann', async () => stale)
+    clock.mockReturnValue(Date.now() + 11000)
+    expect(cachedGet(path, async () => current)).toEqual(stale)
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledWith(path, current))
+    expect(peek(path)).toEqual(current)
+  } finally {
+    unsubscribe()
+    clock.mockRestore()
+  }
 })
 
 test('a successful payment invalidates affected records while keeping unrelated lookups', async () => {

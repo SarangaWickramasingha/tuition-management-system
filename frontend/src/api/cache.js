@@ -3,7 +3,7 @@ const CACHE_MAX_AGE_MS = 5 * 60_000
 const responseCache = new Map()
 const pendingRequests = new Map()
 
-export function cacheKeyFor(path) {
+function cacheKeyFor(path) {
   const query = path.indexOf('?')
   if (query < 0) return path
   const params = new URLSearchParams(path.slice(query + 1))
@@ -28,7 +28,8 @@ function refreshGet(path, key, fetcher) {
     if (pendingRequests.get(key) === pending) {
       responseCache.set(key, { data, savedAt: Date.now() })
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('api-cache-update', { detail: { key, data } }))
+        // Subscribers such as usePagedList match the original request URL.
+        window.dispatchEvent(new CustomEvent('api-cache-update', { detail: { key: path, data } }))
       }
     }
     return data
