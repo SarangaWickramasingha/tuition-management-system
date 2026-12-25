@@ -1,44 +1,142 @@
-const weekDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+import { EmptyState, ErrorNotice } from '../../components/Common'
+import { colomboDateLabel, colomboWeekday } from '../../utils/formatters'
 
-function minutes(time) {
-  if (!time) return null
-  const [hours, mins] = time.slice(0, 5).split(':').map(Number)
-  return hours * 60 + mins
-}
+export const weekDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 
 function timeLabel(time) {
   return time?.slice(0, 5) || ''
 }
 
-export default function Schedule({ classes, busy }) {
-  const hourStart = 7
-  const hourEnd = 21
-  const slotHeight = 38
-  const weekHeight = (hourEnd - hourStart) * slotHeight
-  const grouped = weekDays.map(day => ({ day, classes: (classes || []).filter(item => item.day_of_week === day).sort((a, b) => (a.time || '').localeCompare(b.time || '')) }))
+function minutes(time) {
+  const label = timeLabel(time)
+  if (!label) return null
+  const [hours, mins] = label.split(':').map(Number)
+  return hours * 60 + mins
+}
 
-  return <section className="schedule-widget" aria-label="Weekly class schedule">
-    <div className="schedule-heading"><div><h2>Weekly class schedule</h2><p>Classes by day and time</p></div>{!busy && <span>{classes.length} classes</span>}</div>
-    {busy ? <p className="schedule-message">Loading schedule…</p> : <div className="schedule-scroll"><div className="week-calendar">
-      <div className="calendar-corner" />
-      {grouped.map(({ day }) => <div className="calendar-day-heading" key={day} title={day}>{day.slice(0, 3)}</div>)}
-      <div className="calendar-time-axis">{Array.from({ length: hourEnd - hourStart }, (_, index) => <div key={index} style={{ height: slotHeight }}>{`${String(hourStart + index).padStart(2, '0')}:00`}</div>)}</div>
-      {grouped.map(({ day, classes: dayClasses }) => <section className="calendar-day-column" key={day} aria-label={`${day} schedule`} style={{ height: weekHeight }}>
-        {Array.from({ length: hourEnd - hourStart }, (_, index) => <div className="calendar-hour-line" key={index} style={{ top: index * slotHeight }} />)}
-        {dayClasses.map(item => {
-          const start = minutes(item.time)
-          const end = minutes(item.end_time) || start + 60
-          const visibleStart = Math.max(start, hourStart * 60)
-          const visibleEnd = Math.min(end, hourEnd * 60)
-          if (visibleEnd <= visibleStart) return null
-          const top = (visibleStart - hourStart * 60) / 60 * slotHeight
-          const height = Math.max(24, (visibleEnd - visibleStart) / 60 * slotHeight - 2)
-          const time = `${timeLabel(item.time)}${item.end_time ? `–${timeLabel(item.end_time)}` : ''}`
-          return <article className="calendar-class" key={item.id} style={{ top, height }} title={`${time} · ${item.class_name} · ${item.grade} · ${item.teacher_name || ''}`}>
-            <time>{time}</time><strong>{item.class_name}</strong><small>{item.grade}</small>
-          </article>
-        })}
-      </section>)}
-    </div></div>}
+export function sortByStart(items) {
+  return [...(items || [])].sort((a, b) =>
+    timeLabel(a.time).localeCompare(timeLabel(b.time)) ||
+    timeLabel(a.end_time).localeCompare(timeLabel(b.end_time)) ||
+    (a.id ?? 0) - (b.id ?? 0),
+  )
+}
+
+export function overlapGroups(items) {
+  const sorted = sortByStart(items)
+  const groups = []
+  let cluster = null
+
+  for (const item of sorted) {
+    const start = minutes(item.time) ?? 0
+    const end = minutes(item.end_time) ?? start
+    if (cluster && start < cluster.end) {
+      cluster.items.push({ item, start, end })
+      cluster.end = Math.max(cluster.end, end)
+      continue
+    }
+    cluster = { start, end, items: [{ item, start, end }] }
+    groups.push(cluster)
+  }
+
+  return groups.map(group => {
+    const lanes = []
+    const placed = group.items.map(entry => {
+      let lane = lanes.findIndex(laneEnd => laneEnd <= entry.start)
+      if (lane === -1) {
+        lane = lanes.length
+        lanes.push(entry.end)
+      } else {
+        lanes[lane] = Math.max(lanes[lane], entry.end)
+      }
+      return { ...entry.item, lane }
+    })
+    return { overlap: lanes.length > 1, items: placed, lanes: lanes.length }
+  })
+}
+
+function entryTime(item) {
+  return `${timeLabel(item.time)}${item.end_time ? `–${timeLabel(item.end_time)}` : ''}`
+}
+
+function entryTitle(item) {
+  return `${entryTime(item)} · ${item.class_name} · ${item.grade} · ${item.teacher_name || ''}`
+}
+
+function ClassEntry({ item }) {
+  return <article className="calendar-class" title={entryTitle(item)}>
+    <time>{entryTime(item)}</time>
+    <strong>{item.class_name}</strong>
+    <small>{item.grade}</small>
+    <small className="calendar-teacher">{item.teacher_name || 'Unassigned teacher'}</small>
+  </article>
+}
+
+function EntryGroup({ group }) {
+  return <div className={`schedule-cluster${group.overlap ? ' is-overlap' : ''}`} style={{ '--lanes': group.lanes }}>
+    {group.overlap && <span className="overlap-label">Overlapping classes</span>}
+    <div className="schedule-cluster-items">
+      {group.items.map(item => <div key={item.id} className="schedule-lane" style={{ '--lane': item.lane + 1 }}>
+        <ClassEntry item={item} />
+      </div>)}
+    </div>
+  </div>
+}
+
+export default function Schedule({
+  classes = [],
+  busy = false,
+  error = '',
+  onRetry,
+  view = 'today',
+  onViewChange,
+  today = colomboWeekday(),
+  dateLabel = colomboDateLabel(),
+}) {
+  const rows = Array.isArray(classes) ? classes : Array.isArray(classes?.results) ? classes.results : []
+  const todayRows = sortByStart(rows.filter(item => item.day_of_week?.toLowerCase() === today.toLowerCase()))
+  const weekGroups = weekDays.map(day => ({
+    day,
+    groups: overlapGroups(rows.filter(item => item.day_of_week?.toLowerCase() === day.toLowerCase())),
+  }))
+  const count = view === 'today' ? todayRows.length : rows.length
+
+  return <section className="schedule-widget" aria-label="Class schedule">
+    <div className="schedule-heading">
+      <div>
+        <h2>{view === 'today' ? 'Today’s classes' : 'Weekly class schedule'}</h2>
+        <p>{view === 'today' ? dateLabel : 'Monday to Sunday'}</p>
+      </div>
+      <div className="schedule-controls">
+        {!busy && !error && <span>{count} {count === 1 ? 'class' : 'classes'}</span>}
+        <div className="schedule-switch" role="group" aria-label="Schedule view">
+          {['today', 'week'].map(option => <button
+            key={option} type="button" aria-pressed={view === option}
+            onClick={() => onViewChange?.(option)}
+          >{option === 'today' ? 'Today' : 'Week'}</button>)}
+        </div>
+      </div>
+    </div>
+    {error
+      ? <ErrorNotice error={error} onRetry={onRetry} />
+      : busy
+        ? <p className="schedule-message" role="status">Loading schedule…</p>
+        : view === 'today'
+          ? todayRows.length
+            ? <div className="schedule-today">
+              <h3>{today}</h3>
+              {overlapGroups(todayRows).map((group, index) => <EntryGroup key={index} group={group} />)}
+            </div>
+            : <EmptyState>No classes scheduled for {today}.</EmptyState>
+          : rows.length
+            ? <div className="schedule-scroll"><div className="week-columns">
+              {weekGroups.map(({ day, groups }) => <section className="schedule-day" key={day} aria-label={`${day} schedule`}>
+                <h3>{day}</h3>
+                {groups.length
+                  ? groups.map((group, index) => <EntryGroup key={index} group={group} />)
+                  : <p className="schedule-empty-day">No classes</p>}
+              </section>)}
+            </div></div>
+            : <EmptyState>No classes scheduled this week.</EmptyState>}
   </section>
 }

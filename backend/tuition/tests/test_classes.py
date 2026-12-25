@@ -4,6 +4,7 @@ from django.test import override_settings
 from rest_framework.test import APITestCase
 
 from tuition.models import Class, Student, Teacher
+from tuition.models.account import TeacherAccount
 
 
 @override_settings(
@@ -119,3 +120,96 @@ class ClassApiTests(APITestCase):
         fee_response = self.client.get(f"/api/fees/{fee['id']}/")
         self.assertEqual(fee_response.status_code, 200)
         self.assertEqual(str(fee_response.data["amount"]), "3000.00")
+
+
+@override_settings(
+    SECURE_SSL_REDIRECT=False,
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class ClassScheduleScopeTests(APITestCase):
+    def setUp(self):
+        self.office = get_user_model().objects.create_user(username="office")
+        self.office.groups.add(Group.objects.get_or_create(name="Office")[0])
+        self.teacher_user = get_user_model().objects.create_user(username="tutor")
+        self.teacher = Teacher.objects.create(
+            name="Alice Tutor", email="alice@example.com", phone="0770000011", subject="Maths",
+        )
+        self.other_teacher = Teacher.objects.create(
+            name="Ben Tutor", email="ben@example.com", phone="0770000012", subject="Science",
+        )
+        TeacherAccount.objects.create(user=self.teacher_user, teacher=self.teacher)
+
+        self.early = Class.objects.create(
+            class_name="Dawn Maths", grade="Grade 10", day_of_week="Monday",
+            time="06:30", end_time="07:30", monthly_fee="2000.00", teacher=self.teacher,
+        )
+        self.late = Class.objects.create(
+            class_name="Evening Science", grade="Grade 11", day_of_week="Monday",
+            time="21:30", end_time="22:30", monthly_fee="3000.00", teacher=self.other_teacher,
+        )
+        self.start_only = Class.objects.create(
+            class_name="Start Only", grade="Grade 10", day_of_week="Monday",
+            time="15:00", end_time=None, monthly_fee="1500.00", teacher=self.teacher,
+        )
+        self.tuesday = Class.objects.create(
+            class_name="Tuesday Maths", grade="Grade 10", day_of_week="Tuesday",
+            time="09:00", end_time="10:00", monthly_fee="2000.00", teacher=self.teacher,
+        )
+
+    def test_office_gets_whole_week_in_stable_time_order(self):
+        self.client.force_authenticate(self.office)
+        response = self.client.get("/api/classes/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [(row["id"], row["time"]) for row in response.data],
+            [(self.early.pk, "06:30:00"), (self.start_only.pk, "15:00:00"), (self.late.pk, "21:30:00"), (self.tuesday.pk, "09:00:00")],
+        )
+        start_only = next(row for row in response.data if row["id"] == self.start_only.pk)
+        self.assertIsNone(start_only["end_time"])
+        self.assertEqual(start_only["teacher_name"], self.teacher.name)
+        self.assertEqual(start_only["grade"], "Grade 10")
+
+    def test_grade_and_day_filters_are_case_insensitive_and_combined(self):
+        self.client.force_authenticate(self.office)
+        response = self.client.get("/api/classes/?grade=grade%2010&day=monday")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["id"] for row in response.data], [self.early.pk, self.start_only.pk])
+
+    def test_equal_start_times_keep_stable_order(self):
+        same_time = Class.objects.create(
+            class_name="Another Start Only", grade="Grade 10", day_of_week="Monday",
+            time="15:00", end_time=None, monthly_fee="1500.00", teacher=self.other_teacher,
+        )
+        self.client.force_authenticate(self.office)
+        response = self.client.get("/api/classes/?day=Monday")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [row["id"] for row in response.data],
+            [self.early.pk, min(self.start_only.pk, same_time.pk), max(self.start_only.pk, same_time.pk), self.late.pk],
+        )
+
+    def test_teacher_scope_applies_before_filters_and_blocks_writes(self):
+        self.client.force_authenticate(self.teacher_user)
+        response = self.client.get("/api/classes/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["id"] for row in response.data], [self.early.pk, self.start_only.pk, self.tuesday.pk])
+
+        filtered = self.client.get("/api/classes/?day=monday&grade=Grade%2010")
+        self.assertEqual([row["id"] for row in filtered.data], [self.early.pk, self.start_only.pk])
+
+        self.assertEqual(self.client.get(f"/api/classes/{self.late.pk}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/classes/{self.start_only.pk}/").status_code, 200)
+
+        payload = {
+            "class_name": "New Class", "grade": "Grade 10", "day_of_week": "Monday",
+            "time": "16:00", "monthly_fee": "1000.00", "teacher": self.teacher.pk,
+        }
+        self.assertEqual(self.client.post("/api/classes/", payload, format="json").status_code, 403)
+        self.assertEqual(self.client.patch(f"/api/classes/{self.start_only.pk}/", {"time": "16:00"}, format="json").status_code, 403)
+        self.assertEqual(self.client.delete(f"/api/classes/{self.start_only.pk}/").status_code, 403)
+
+    def test_unassigned_account_cannot_read_classes(self):
+        unassigned = get_user_model().objects.create_user(username="nobody")
+        self.client.force_authenticate(unassigned)
+        self.assertEqual(self.client.get("/api/classes/").status_code, 403)
+

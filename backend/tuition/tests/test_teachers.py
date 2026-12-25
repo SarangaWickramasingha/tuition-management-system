@@ -1,0 +1,100 @@
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.test import override_settings
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.test import APITestCase
+
+from tuition.models import Class, Teacher
+from tuition.views.class_views import ClassViewSet
+
+
+class SmallClassPagination(PageNumberPagination):
+    page_size = 10
+
+
+@override_settings(
+    SECURE_SSL_REDIRECT=False,
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class TeacherDataReviewTests(APITestCase):
+    def setUp(self):
+        user = get_user_model().objects.create_user(username="office")
+        user.groups.add(Group.objects.get_or_create(name="Office")[0])
+        self.client.force_authenticate(user)
+        self.teacher = Teacher.objects.create(
+            name="Review Teacher", email="review@example.com", phone="0771234567", subject="Mathematics",
+        )
+
+    def payload(self, **changes):
+        data = {
+            "name": "New Teacher", "subject": "Physics",
+            "email": "new@example.com", "phone": "+94 77 234 5678",
+        }
+        data.update(changes)
+        return data
+
+    def test_zero_class_teacher_reports_zero(self):
+        response = self.client.get("/api/teachers/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["class_count"], 0)
+
+    def test_class_count_stays_correct_when_classes_span_pages(self):
+        for index in range(25):
+            Class.objects.create(
+                class_name=f"Class {index}", grade="Grade 10", day_of_week="Monday",
+                time=f"{8 + index // 6:02d}:{(index % 6) * 10:02d}", monthly_fee="3000.00",
+                teacher=self.teacher,
+            )
+        with patch.object(ClassViewSet, "pagination_class", SmallClassPagination):
+            first_page = self.client.get("/api/classes/?page=1")
+            self.assertEqual(first_page.status_code, 200)
+            self.assertEqual(first_page.data["count"], 25)
+            self.assertEqual(len(first_page.data["results"]), 10)
+            teachers = self.client.get("/api/teachers/")
+            detail = self.client.get(f"/api/teachers/{self.teacher.pk}/")
+
+        self.assertEqual(teachers.status_code, 200)
+        self.assertEqual(teachers.data[0]["class_count"], 25)
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.data["class_count"], 25)
+
+    def test_duplicate_email_is_case_insensitive_and_returned_for_the_form(self):
+        response = self.client.post("/api/teachers/", self.payload(email="  REVIEW@EXAMPLE.COM "), format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("email", response.data)
+        self.assertEqual(response.data["email"], ["A teacher with this email address already exists."])
+
+    def test_unique_constraint_race_returns_field_error_for_the_form(self):
+        with patch("tuition.serializers.teacher_serializer.TeacherSerializer.validate_email", side_effect=lambda value: value.strip().lower()):
+            response = self.client.post("/api/teachers/", self.payload(email="REVIEW@example.com"), format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data, {"email": "A teacher with this email address already exists."})
+
+    def test_patch_can_keep_own_email_but_rejects_another_teacher_email(self):
+        other = Teacher.objects.create(
+            name="Other Teacher", email="other@example.com", phone="0772345678", subject="Chemistry",
+        )
+        same = self.client.patch(f"/api/teachers/{self.teacher.pk}/", {"email": "REVIEW@example.com"}, format="json")
+        self.assertEqual(same.status_code, 200, same.data)
+        self.assertEqual(same.data["email"], "review@example.com")
+
+        clash = self.client.patch(f"/api/teachers/{self.teacher.pk}/", {"email": "Other@Example.com"}, format="json")
+        self.assertEqual(clash.status_code, 400)
+        self.assertIn("email", clash.data)
+        self.assertEqual(Teacher.objects.get(pk=other.pk).email, "other@example.com")
+
+    def test_phone_formatting_accepts_common_styles_and_preserves_leading_zero(self):
+        local = self.client.post("/api/teachers/", self.payload(phone="077-987-6543"), format="json")
+        self.assertEqual(local.status_code, 201, local.data)
+        self.assertEqual(local.data["phone"], "077-987-6543")
+
+        international = self.client.post("/api/teachers/", self.payload(email="intl@example.com", phone="+94 77 987 6543"), format="json")
+        self.assertEqual(international.status_code, 201, international.data)
+        self.assertEqual(international.data["phone"], "+94 77 987 6543")
+
+        invalid = self.client.post("/api/teachers/", self.payload(email="bad@example.com", phone="12345"), format="json")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("phone", invalid.data)
