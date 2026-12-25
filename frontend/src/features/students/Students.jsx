@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../../api'
 import {
   ActionLink,
@@ -11,7 +11,9 @@ import {
   SectionTitle,
   Table,
 } from '../../components/Common'
+import PageControls from '../../components/PageControls'
 import { useLoad } from '../../hooks/useLoad'
+import { usePagedList } from '../../hooks/usePagedList'
 import {
   buildStudentPatch,
   createStudent,
@@ -359,32 +361,55 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onClo
 }
 
 export default function Students({ notify, reload }) {
-  const { data: rows, error, busy, run } = useLoad(api.students)
-  const { data: classes } = useLoad(api.classes)
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [grade, setGrade] = useState('All')
   const [editing, setEditing] = useState(null)
 
+  useEffect(() => {
+    const trimmed = search.trim()
+    if (!trimmed) {
+      setDebouncedSearch('')
+      return undefined
+    }
+    const timer = setTimeout(() => setDebouncedSearch(trimmed), 200)
+    return () => clearTimeout(timer)
+  }, [search])
+
+  const {
+    data,
+    error,
+    busy,
+    page,
+    setPage,
+    reload: reloadStudents,
+  } = usePagedList('/students/', { search: debouncedSearch, grade }, 20)
+  const { data: classes } = useLoad(api.classes)
+
+  const rows = data?.results ?? []
+  const totalCount = data?.count
   const gradeOptions = [
     ...Array.from({ length: 13 }, (_, index) => `Grade ${index + 1}`),
-    ...new Set((rows || []).map(row => row.grade).filter(value => !/^Grade (?:[1-9]|1[0-3])$/.test(value))),
+    ...new Set(rows.map(row => row.grade).filter(value => !/^Grade (?:[1-9]|1[0-3])$/.test(value))),
   ]
-  const filtered = (rows || []).filter(student => (
-    (grade === 'All' || student.grade === grade) &&
-    (!search || `${student.full_name} ${student.student_id}`.toLowerCase().includes(search.trim().toLowerCase()))
-  ))
   const hasFilters = Boolean(search.trim()) || grade !== 'All'
 
   function handleSaved(wasEditing) {
     notify(wasEditing ? 'Student updated' : 'Student registered')
     reload?.()
-    run()
+    reloadStudents()
   }
 
   function handleDeleted() {
     notify('Student deleted')
     reload?.()
-    run()
+    reloadStudents()
+  }
+
+  function clearFilters() {
+    setSearch('')
+    setDebouncedSearch('')
+    setGrade('All')
   }
 
   return <>
@@ -411,42 +436,48 @@ export default function Students({ notify, reload }) {
       </Field>
     </div>
 
-    <SectionTitle title="Student directory" count={filtered.length} />
-    <ErrorNotice error={error} onRetry={run} />
+    <SectionTitle title="Student directory" count={data ? totalCount : undefined} />
+    <ErrorNotice error={error ? (error.message || 'Unable to load students.') : ''} onRetry={reloadStudents} />
 
-    {busy ? (
+    {busy && !rows.length ? (
       <EmptyState>Loading students…</EmptyState>
-    ) : filtered.length ? (
-      <Table headers={['Student', 'Grade', 'Guardian phone', 'Address', 'Registration date', 'Enrolled classes', 'Action']}>
-        {filtered.map(row => (
-          <tr key={row.id}>
-            <td>
-              <span className="strong" style={{ display: 'block', color: '#122c27', fontWeight: 700 }}>{row.full_name}</span>
-              <span style={{ display: 'block', fontSize: '13px', color: 'var(--muted)' }}>{row.student_id}</span>
-            </td>
-            <td>{row.grade}</td>
-            <td>{row.parent_phone}</td>
-            <td>{row.address || '—'}</td>
-            <td>{row.joined_date || '—'}</td>
-            <td>{(row.class_names || []).join(', ') || '—'}</td>
-            <td>
-              <ActionLink onClick={() => setEditing({ ...row, classes: row.classes || [] })}>
-                Edit student
-              </ActionLink>
-            </td>
-          </tr>
-        ))}
-      </Table>
+    ) : error && !data ? null : rows.length ? (
+      <>
+        <Table headers={['Student', 'Grade', 'Guardian phone', 'Address', 'Registration date', 'Enrolled classes', 'Action']}>
+          {rows.map(row => (
+            <tr key={row.id}>
+              <td>
+                <span className="strong" style={{ display: 'block', color: '#122c27', fontWeight: 700 }}>{row.full_name}</span>
+                <span style={{ display: 'block', fontSize: '13px', color: 'var(--muted)' }}>{row.student_id}</span>
+              </td>
+              <td>{row.grade}</td>
+              <td>{row.parent_phone}</td>
+              <td>{row.address || '—'}</td>
+              <td>{row.joined_date || '—'}</td>
+              <td>{(row.class_names || []).join(', ') || '—'}</td>
+              <td>
+                <ActionLink onClick={() => setEditing({ ...row, classes: row.classes || [] })}>
+                  Edit student
+                </ActionLink>
+              </td>
+            </tr>
+          ))}
+        </Table>
+        <PageControls
+          page={page}
+          pageSize={20}
+          count={totalCount ?? 0}
+          busy={busy}
+          onPageChange={setPage}
+        />
+      </>
     ) : hasFilters ? (
       <EmptyState>
         <p style={{ margin: '0 0 12px' }}>No students match these filters.</p>
         <button
           type="button"
           className="secondary-button"
-          onClick={() => {
-            setSearch('')
-            setGrade('All')
-          }}
+          onClick={clearFilters}
         >
           Clear filters
         </button>

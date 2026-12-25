@@ -1,11 +1,12 @@
 from django.db import IntegrityError, transaction
-from django.db.models import Q
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from .base import ProtectedRecordViewSet
 from tuition.models import FeeRecord, Student
+from tuition.pagination import list_response
+from tuition.selectors.students import student_queryset
 from tuition.serializers import FeeRecordSerializer, StudentSerializer
 
 
@@ -14,12 +15,15 @@ class StudentViewSet(ProtectedRecordViewSet):
     serializer_class = StudentSerializer
 
     def get_queryset(self):
-        qs = Student.objects.prefetch_related("classes").all().order_by("full_name", "pk")
-        if search := self.request.query_params.get("search"):
-            qs = qs.filter(Q(full_name__icontains=search) | Q(student_id__icontains=search))
-        if grade := self.request.query_params.get("grade"):
-            qs = qs.filter(grade__iexact=grade)
-        return qs
+        return student_queryset(
+            self.request.user,
+            search=self.request.query_params.get("search", ""),
+            grade=self.request.query_params.get("grade", ""),
+        )
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        return list_response(self, queryset)
 
     def _save_with_code_check(self, serializer):
         try:
