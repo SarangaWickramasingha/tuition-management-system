@@ -12,4 +12,4 @@ class TeacherViewSet(ProtectedRecordViewSet):
     serializer_class = TeacherSerializer
 
     def get_queryset(self):
-        return Teacher.objects.annotate(class_count=Count("classes")).order_by("name")
+        return Teacher.objects.annotate(class_count=Count("classes")).order_by("name", "pk")
