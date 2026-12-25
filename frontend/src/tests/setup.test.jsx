@@ -25,6 +25,28 @@ test('health is public and a signed-out session keeps its error details', async 
   await expect(api.me()).rejects.toMatchObject({ status: 401, payload })
 })
 
+test.each([
+  [undefined, '/api/health/'],
+  ['/api', '/api/health/'],
+  ['/api/', '/api/health/'],
+  ['https://example.test/school/api///', 'https://example.test/school/api/health/'],
+])('VITE_API_URL=%s sends one request to %s', async (base, expected) => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ status: 'ok' }))
+  vi.stubGlobal('fetch', fetch)
+  vi.stubEnv('VITE_API_URL', base)
+  // The client reads Vite's configuration when the module loads.
+  vi.resetModules()
+  try {
+    const client = await import('../api/client.js')
+    await client.request('/health/')
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch.mock.calls[0][0]).toBe(expected)
+  } finally {
+    vi.unstubAllEnvs()
+    vi.resetModules()
+  }
+})
+
 test('freshGet bypasses cached results and keeps session credentials', async () => {
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json([{ id: 1 }]))

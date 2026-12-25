@@ -1,6 +1,9 @@
 import { cachedGet, clearResponseCache, invalidateAfterMutation, peek } from './cache.js'
 
-const API = import.meta.env.VITE_API_URL || '/api'
+// Pass endpoint paths like '/students/' with one leading slash. This client adds
+// the API prefix and trims only the base so Django's final slash stays intact.
+const API = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '')
+
 let csrfTokenValue = ''
 let sessionUserId = null
 let sessionVersion = 0
