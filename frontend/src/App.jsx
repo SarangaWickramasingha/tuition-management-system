@@ -57,6 +57,16 @@ export default function App() {
   const navigate = useNavigate()
 
   useEffect(() => {
+    function updateSession({ detail: user }) {
+      setAccount({ loading: false, user })
+      setToast('')
+      setLogoutState('idle')
+    }
+    window.addEventListener('api-session', updateSession)
+    return () => window.removeEventListener('api-session', updateSession)
+  }, [])
+
+  useEffect(() => {
     if (!toast) return undefined
     const timer = setTimeout(() => setToast(''), 3500)
     return () => clearTimeout(timer)
@@ -100,15 +110,18 @@ export default function App() {
       <button className="primary-button login-submit" onClick={() => setAccount({ loading: true, user: null })}>Retry</button>
     </section>
   </main>
-  if (!account.user) return <Login onLogin={user => setAccount({ loading: false, user })} />
+  if (!account.user) return <Login onLogin={user => {
+    setLogoutState('idle')
+    setAccount({ loading: false, user })
+  }} />
 
   const user = account.user
   const office = can(user, 'office')
   const signingOut = logoutState === 'pending'
   const logoutError = logoutState === 'failed' && <ErrorNotice error="Couldn’t confirm sign-out." onRetry={signOut} />
-  const updateUsername = username => setAccount(current => ({
+  const updateUsername = username => setAccount(current => current.user?.id === user.id ? {
     ...current, user: { ...current.user, username },
-  }))
+  } : current)
 
   const pages = [
     { path: '/', label: 'Dashboard', element: <Dashboard notify={notify} /> },
@@ -144,7 +157,9 @@ export default function App() {
     </section>
   </main>
 
-  return <AppLayout account={user} routes={routes} onSignOut={signOut} signingOut={signingOut}>
+  // Remount open forms and loaded records if the session or its access changes.
+  const accessKey = JSON.stringify([user.id, user.teacher_id, user.permissions])
+  return <AppLayout key={accessKey} account={user} routes={routes} onSignOut={signOut} signingOut={signingOut}>
     {logoutError}
     <Routes>
       {routes.map(({ path, element }) => <Route key={path} path={path} element={element} />)}

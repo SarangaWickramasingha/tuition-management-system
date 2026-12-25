@@ -1,0 +1,128 @@
+name: Project checks
+
+on:
+  pull_request:
+  push:
+    branches: [develop, feature/saranga-foundation]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DJANGO_DEBUG: "true"
+  PYTHON_VERSION: "3.13"
+  NODE_VERSION: "24"
+
+jobs:
+  backend:
+    name: Django (${{ matrix.database }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [sqlite, postgres]
+    services:
+      postgres:
+        image: ${{ matrix.database == 'postgres' && 'postgres:16' || '' }}
+        env:
+          POSTGRES_DB: tuition_ci
+          POSTGRES_PASSWORD: ci-${{ github.run_id }}-${{ github.run_attempt }}
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tuition_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: python -m pip install -r requirements.txt
+      - name: Configure disposable database and credentials
+        run: |
+          python -c "import secrets; print('DJANGO_SECRET_KEY=' + secrets.token_urlsafe(48))" >> "$GITHUB_ENV"
+          echo "DJANGO_CACHE_LOCATION=$RUNNER_TEMP/django-cache" >> "$GITHUB_ENV"
+          if [[ "${{ matrix.database }}" == postgres ]]; then
+            echo "DATABASE_URL=postgresql://postgres:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT@127.0.0.1:5432/tuition_ci" >> "$GITHUB_ENV"
+          fi
+      - run: python manage.py check
+      - run: python manage.py makemigrations --check --dry-run
+      - run: python manage.py migrate --noinput
+      - run: python manage.py collectstatic --noinput --verbosity 0
+      - run: python manage.py test tuition.tests.test_auth --noinput
+      - run: python manage.py test tuition --noinput
+
+  frontend:
+    name: React tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    outputs:
+      browser_ready: ${{ steps.spec.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci
+      - run: npm run test:unit
+      - run: npm run build
+      - name: Check for the office browser scenario
+        id: spec
+        run: |
+          if [[ -s e2e/office.spec.js ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif [[ $(TZ=Asia/Colombo date +%Y%m%d) -ge 20261229 ]]; then
+            echo "::error::Final sign-off requires frontend/e2e/office.spec.js."
+            exit 1
+          else
+            echo "::notice::Playwright pending until the office spec lands. Packaging is blocked."
+            echo "Playwright pending. The office spec is required by 29 December 2026." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  browser:
+    name: Playwright on isolated SQLite
+    needs: frontend
+    if: needs.frontend.outputs.browser_ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      E2E_ISOLATED: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Prepare clean test server
+        run: |
+          python -m pip install -r backend/requirements.txt
+          python -c "import secrets; print('DJANGO_SECRET_KEY=' + secrets.token_urlsafe(48))" >> "$GITHUB_ENV"
+          echo "DJANGO_CACHE_LOCATION=$RUNNER_TEMP/browser-cache" >> "$GITHUB_ENV"
+      - run: python backend/manage.py migrate --noinput
+      - working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+
+  packaging:
+    name: Ready for packaging
+    needs: [backend, frontend, browser]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Both databases, React, the production build and Playwright passed." >> "$GITHUB_STEP_SUMMARY"

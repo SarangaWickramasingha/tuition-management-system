@@ -1,3 +1,5 @@
+import logging
+
 from django.contrib.auth import authenticate, login, logout
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
@@ -10,6 +12,24 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from tuition.permissions import access_for
+
+try:
+    import tuition.observability as observability
+except ModuleNotFoundError as exc:
+    if exc.name != "tuition.observability":
+        raise
+    observability = None
+
+
+def _log_outcome(request, event, status):
+    # The shared operational logger is optional until the reporting module lands.
+    log_event = getattr(observability, "log_event", None)
+    if callable(log_event):
+        try:
+            log_event(request, event, status)
+        except Exception:
+            # A logging outage must not change a completed session operation.
+            logging.getLogger(__name__).warning("Could not log %s (%s)", event, status)
 
 
 def _identity(user):
@@ -29,6 +49,11 @@ class SessionLoginView(APIView):
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "login"
 
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        _log_outcome(request, "auth.login", response.status_code)
+        return response
+
     def post(self, request):
         user = authenticate(
             request,
@@ -47,6 +72,7 @@ class SessionLoginView(APIView):
 @require_POST
 def session_logout(request):
     logout(request)
+    _log_outcome(request, "auth.logout", 200)
     return JsonResponse({}, status=200)
 
 

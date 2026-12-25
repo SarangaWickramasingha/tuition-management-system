@@ -119,8 +119,44 @@ class SessionTests(TestCase):
         self.assertEqual(restored.json(), data)
         return token
 
-    def test_login_requires_csrf_and_valid_credentials(self):
+    def test_anonymous_session(self):
+        response = self.client.get("/api/auth/me/")
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json(), {"detail": "Authentication required."})
+        self.assertNotIn("permissions", response.json())
+
+    @override_settings(
+        CORS_ALLOWED_ORIGINS=["http://localhost:5173"],
+        CSRF_TRUSTED_ORIGINS=["http://localhost:5173"],
+    )
+    @patch("rest_framework.throttling.ScopedRateThrottle.get_rate", return_value="1/minute")
+    @patch("tuition.views.auth.observability")
+    def test_throttle_exposes_retry_time_without_starting_a_session(self, logger, _rate):
+        self.assertEqual(self.login(password="incorrect").status_code, 401)
+        response = self.client.post(
+            "/api/auth/login/", self.credentials, content_type="application/json",
+            HTTP_X_CSRFTOKEN=self.token, HTTP_ORIGIN="http://localhost:5173",
+        )
+        self.assertEqual(response.status_code, 429)
+        self.assertGreater(int(response["Retry-After"]), 0)
+        self.assertIn("Retry-After", response["Access-Control-Expose-Headers"])
+        self.assertIn("throttled", response.json()["detail"])
         self.assertEqual(self.client.get("/api/auth/me/").status_code, 401)
+        self.assertEqual([call.args[1:] for call in logger.log_event.call_args_list],
+                         [("auth.login", 401), ("auth.login", 429)])
+
+    @patch("tuition.views.auth.observability")
+    def test_operational_logging_failure_does_not_break_sessions(self, logger):
+        logger.log_event.side_effect = RuntimeError("logging unavailable")
+        with self.assertLogs("tuition.views.auth", level="WARNING") as logs:
+            token = self.assert_identity([])
+            response = self.client.post("/api/auth/logout/", HTTP_X_CSRFTOKEN=token)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(logger.log_event.call_args.args[1:], ("auth.logout", 200))
+        self.assertNotIn(self.credentials["password"], str(logs.output))
+        self.assertNotIn(token, str(logs.output))
+
+    def test_login_requires_csrf_and_valid_credentials(self):
         rejected = self.client.post("/api/auth/login/", self.credentials, content_type="application/json")
         self.assertEqual(rejected.status_code, 403)
         wrong = self.login(password="incorrect")

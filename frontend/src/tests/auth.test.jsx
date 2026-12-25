@@ -1,9 +1,11 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import App from '../App'
-import { clearResponseCache } from '../api/cache'
+import { api, freshGet, request, subscribeToCacheUpdates } from '../api'
+import { cachedGet, clearResponseCache, peek } from '../api/cache'
+import { useLoad } from '../hooks/useLoad'
 import { allowedPath, can } from '../features/auth/session'
 
 vi.mock('../features/students/Students', () => ({ default: () => <h1>Student records</h1> }))
@@ -163,14 +165,15 @@ test.each(['/students', '/teachers', '/settings'])('a teacher cannot mount %s by
   expect(fetch).toHaveBeenCalledTimes(1)
 })
 
-test('a denied class request explains the access limit without retrying', async () => {
+test('a denied class request rechecks the session once without retrying the class request', async () => {
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json(teacher))
     .mockResolvedValueOnce(Response.json({ detail: 'Forbidden' }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json(teacher))
   openApp(fetch, '/classes')
   expect(await screen.findByText(/class access isn’t enabled/i)).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
-  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/auth/me/', '/api/classes/', '/api/auth/me/'])
 })
 
 test('a connection failure can retry without loading the office directory', async () => {
@@ -199,4 +202,194 @@ test('an administrator can restore a settings session', async () => {
   openApp(vi.fn().mockResolvedValueOnce(Response.json(admin)), '/settings')
   expect(await screen.findByRole('heading', { name: 'Account settings' })).toBeTruthy()
   expect(screen.getByRole('link', { name: 'Settings' })).toBeTruthy()
+})
+
+test('throttled sign-in shows Retry-After even with a generic detail and never repeats the POST', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(signedOut())
+    .mockResolvedValueOnce(Response.json({ csrfToken: 'first' }))
+    .mockResolvedValueOnce(Response.json({ detail: 'Throttled.' }, { status: 429, headers: { 'Retry-After': '42' } }))
+  await signIn(openApp(fetch))
+  expect((await screen.findByRole('alert')).textContent).toContain('42 seconds')
+  expect(screen.getByLabelText('Password').getAttribute('aria-invalid')).toBe('false')
+  expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual([undefined, undefined, 'POST'])
+})
+
+test('HTTP failures retain the original payload and network failures never retry a write', async () => {
+  const payload = { detail: 'Request was throttled.' }
+  const offline = new TypeError('offline')
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(payload, { status: 429, headers: { 'Retry-After': '42' } }))
+    .mockRejectedValueOnce(offline)
+  vi.stubGlobal('fetch', fetch)
+  await expect(api.download('/settings/export/', 'export.csv')).rejects.toMatchObject({
+    status: 429, retryAfter: '42', payload, message: expect.stringContaining('42 seconds'),
+  })
+  await expect(api.save('students', null, {})).rejects.toBe(offline)
+  expect(offline.status).toBeUndefined()
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+test.each([401, 403])('expired session after a %i closes records, preserves the URL and clears cache', async status => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(office))
+    .mockResolvedValueOnce(Response.json([{ id: 1 }]))
+    .mockResolvedValueOnce(Response.json({ detail: 'Expired' }, { status }))
+    .mockResolvedValueOnce(signedOut())
+  openApp(fetch)
+  await screen.findByText('Student records')
+  await api.students()
+  await act(async () => {
+    await expect(api.save('students', null, {})).rejects.toMatchObject({ status, retryAfter: null })
+  })
+  expect(await screen.findByLabelText('Username')).toBeTruthy()
+  expect(screen.queryByText('Student records')).toBeNull()
+  expect(api.students.getCachedData()).toBeNull()
+  expect(screen.getByTestId('location').textContent).toBe('/students?grade=7')
+  expect(fetch.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(1)
+  expect(fetch).toHaveBeenCalledTimes(status === 401 ? 3 : 4)
+})
+
+test('concurrent denied requests share one session check and revoked grants hide the open route', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(office))
+    .mockResolvedValueOnce(Response.json({}, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({}, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ ...office, permissions: [] }))
+  openApp(fetch)
+  await screen.findByText('Student records')
+  await act(async () => {
+    await Promise.all([
+      expect(freshGet('/students/1/')).rejects.toMatchObject({ status: 403 }),
+      expect(api.download('/settings/export/', 'register.csv')).rejects.toMatchObject({ status: 403 }),
+    ])
+  })
+  expect(await screen.findByText('No access assigned')).toBeTruthy()
+  expect(screen.queryByText('Student records')).toBeNull()
+  expect(fetch).toHaveBeenCalledTimes(4)
+})
+
+test.each(['offline', 'denied'])('an inconclusive %s probe preserves the current account without a loop', async cause => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(office))
+    .mockResolvedValueOnce(Response.json({ detail: 'Forbidden' }, { status: 403 }))
+  if (cause === 'offline') fetch.mockRejectedValueOnce(new TypeError('offline'))
+  else fetch.mockResolvedValueOnce(Response.json({}, { status: 403 }))
+  openApp(fetch)
+  await screen.findByText('Student records')
+  await expect(freshGet('/settings/')).rejects.toMatchObject({ status: 403, message: 'Forbidden' })
+  expect(screen.getByText('office')).toBeTruthy()
+  expect(fetch).toHaveBeenCalledTimes(3)
+})
+
+test('a delayed expiry probe cannot sign out the next account', async () => {
+  const probe = Promise.withResolvers()
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(office))
+    .mockResolvedValueOnce(Response.json({}, { status: 403 }))
+    .mockReturnValueOnce(probe.promise)
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({ csrfToken: 'second' }))
+    .mockResolvedValueOnce(Response.json({ ...office, id: 15, username: 'second', permissions: [] }))
+  const user = openApp(fetch)
+  await screen.findByText('Student records')
+  const denied = expect(freshGet('/settings/')).rejects.toMatchObject({ status: 403 })
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+  await user.click(screen.getByRole('button', { name: 'Sign out' }))
+  await signIn(user)
+  await screen.findByText('Signed in as second.')
+  await act(async () => {
+    probe.resolve(signedOut())
+    await denied
+  })
+  expect(screen.getByText('Signed in as second.')).toBeTruthy()
+  expect(screen.queryByLabelText('Password')).toBeNull()
+})
+
+test('switching accounts discards cached records, late responses and the old CSRF token', async () => {
+  const late = Promise.withResolvers()
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ csrfToken: 'csrf' }))
+    .mockResolvedValueOnce(Response.json({ ...office, csrfToken: 'old' }))
+    .mockResolvedValueOnce(Response.json([{ id: 2 }]))
+    .mockReturnValueOnce(late.promise)
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({ csrfToken: 'csrf2' }))
+    .mockResolvedValueOnce(Response.json({ ...teacher, csrfToken: 'new' }))
+    .mockResolvedValueOnce(Response.json([{ id: 3 }]))
+    .mockResolvedValueOnce(Response.json({}))
+  vi.stubGlobal('fetch', fetch)
+  await api.login('office', 'test')
+  await api.students()
+  const old = api.classes()
+  await api.logout()
+  expect(api.students.getCachedData()).toBeNull()
+  await api.login('tutor', 'test')
+  await api.classes()
+  late.resolve(Response.json([{ id: 1 }]))
+  await old
+  expect(api.classes.getCachedData()).toEqual([{ id: 3 }])
+  await api.logout()
+  expect(fetch.mock.calls[8][1].headers['X-CSRFToken']).toBe('new')
+  expect(api.classes.getCachedData()).toBeNull()
+})
+
+test('paged keys vary by every filter and page and share equivalent in-flight reads', async () => {
+  const page = n => ({ count: 2, next: null, previous: null, results: [{ id: n }] })
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(page(1)))
+    .mockResolvedValueOnce(Response.json(page(2)))
+    .mockResolvedValueOnce(Response.json(page(3)))
+  vi.stubGlobal('fetch', fetch)
+  const pages = await Promise.all([
+    api.students('?class=1&page=1'), api.students('?page=1&class=1'),
+    api.students('?class=1&page=2'), api.students('?class=2&page=1'),
+  ])
+  expect(pages).toEqual([page(1), page(1), page(2), page(3)])
+  expect(fetch).toHaveBeenCalledTimes(3)
+  expect(api.students.getCachedData('?page=2&class=1')).toEqual(page(2))
+})
+
+test('a stale paged lookup refreshes subscribers by their original request URL', async () => {
+  const path = '/students/?search=Ann&page=1&page_size=20'
+  const stale = { count: 1, results: [{ id: 1 }] }
+  const current = { count: 1, results: [{ id: 2 }] }
+  const clock = vi.spyOn(Date, 'now')
+  const listener = vi.fn()
+  const unsubscribe = subscribeToCacheUpdates(listener)
+  try {
+    await cachedGet('/students/?page=1&page_size=20&search=Ann', async () => stale)
+    clock.mockReturnValue(Date.now() + 11000)
+    expect(cachedGet(path, async () => current)).toEqual(stale)
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledWith(path, current))
+    expect(peek(path)).toEqual(current)
+  } finally {
+    unsubscribe()
+    clock.mockRestore()
+  }
+})
+
+test('a successful payment invalidates affected records while keeping unrelated lookups', async () => {
+  const keys = ['/students/2/history/', '/fees/?page=3', '/dashboard/', '/reports/', '/audit/', '/statements/']
+  for (const key of [...keys, '/classes/']) await cachedGet(key, async () => [1])
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ status: 'Paid' })))
+  await request('/fees/7/', { method: 'PATCH', body: '{}' })
+  for (const key of keys) expect(peek(key)).toBeNull()
+  expect(peek('/classes/')).toEqual([1])
+})
+
+test('older success, failure and completion cannot overwrite a newer load', async () => {
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const last = Promise.withResolvers()
+  const loader = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(last.promise)
+  const { result } = renderHook(() => useLoad(loader))
+  act(() => { result.current.run() })
+  act(() => { result.current.run() })
+  await act(async () => { second.reject(new Error('obsolete')) })
+  expect(result.current.busy).toBe(true)
+  expect(result.current.error).toBe('')
+  await act(async () => { last.resolve('current') })
+  await act(async () => { first.resolve('old') })
+  expect(result.current).toMatchObject({ busy: false, data: 'current', error: '' })
 })

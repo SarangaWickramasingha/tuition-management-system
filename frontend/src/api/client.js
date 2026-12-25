@@ -2,6 +2,38 @@ import { cachedGet, clearResponseCache, invalidateAfterMutation, peek } from './
 
 const API = import.meta.env.VITE_API_URL || '/api'
 let csrfTokenValue = ''
+let sessionUserId = null
+let sessionVersion = 0
+let sessionCheck = null
+
+function resetSession(user = null, token = '') {
+  sessionVersion += 1
+  sessionCheck = null
+  sessionUserId = user?.id ?? null
+  csrfTokenValue = token
+  clearResponseCache()
+}
+
+function reportSession(user) {
+  if (!user || sessionUserId !== user.id) resetSession(user)
+  else clearResponseCache()
+  window.dispatchEvent(new CustomEvent('api-session', { detail: user }))
+}
+
+// A session-authenticated endpoint may return 403 for either expiry or denied access.
+// Share the probe across failures and never replay the original request.
+function recheckSession() {
+  if (sessionCheck) return sessionCheck
+  const version = sessionVersion
+  sessionCheck = freshGet('/auth/me/').then(user => {
+    if (version === sessionVersion) reportSession(user)
+  }).catch(error => {
+    if (version === sessionVersion && error.status === 401) reportSession(null)
+  }).finally(() => {
+    if (version === sessionVersion) sessionCheck = null
+  })
+  return sessionCheck
+}
 
 function csrfToken() {
   if (csrfTokenValue) return csrfTokenValue
@@ -12,10 +44,12 @@ function csrfToken() {
 export async function request(path, options = {}) {
   const method = (options.method || 'GET').toUpperCase()
   const cacheable = method === 'GET' && /^\/(dashboard|teachers|classes|students|fees|settings)(\/|\?|$)/.test(path)
-  if (cacheable) return cachedGet(path, freshGet)
+  if (cacheable && !options.headers && !options.signal) return cachedGet(path, freshGet)
 
   const result = await sendRequest(path, options, method)
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) invalidateAfterMutation(path)
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !['/auth/login/', '/auth/logout/'].includes(path)) {
+    invalidateAfterMutation(path)
+  }
   return result
 }
 
@@ -23,22 +57,39 @@ export function freshGet(path) {
   return sendRequest(path, {}, 'GET')
 }
 
-async function throwResponseError(response, download = false) {
+export async function responseError(response, download = false) {
   const body = await response.json().catch(() => ({}))
-  const message = download
+  const retryAfter = response.headers.get('Retry-After')
+  const fields = download
     ? Object.values(body ?? {}).flat().join(' ')
     : Object.entries(body ?? {}).map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(', ') : value}`).join(' · ')
-  const error = new Error(message || (download ? 'Download failed' : `Request failed (${response.status})`))
-  error.status = response.status
-  error.payload = body
-  throw error
+  let message = body?.detail || fields || (download ? 'Download failed' : `Request failed (${response.status})`)
+  if (response.status === 429 && retryAfter) {
+    const when = /^\d+$/.test(retryAfter)
+      ? `in ${retryAfter} second${retryAfter === '1' ? '' : 's'}`
+      : `after ${retryAfter}`
+    message = `Too many requests. Try again ${when}.`
+  }
+  return Object.assign(new Error(message), { status: response.status, payload: body, retryAfter })
+}
+
+async function checkedFetch(path, options) {
+  const version = sessionVersion
+  const response = await fetch(`${API}${path}`, { ...options, credentials: 'include' })
+  if (response.ok) return response
+  // The session probe and sign-in flow handle their own failures.
+  if (version === sessionVersion && !['/auth/me/', '/auth/csrf/', '/auth/login/'].includes(path)) {
+    if (response.status === 401) reportSession(null)
+    else if (response.status === 403) await recheckSession()
+  }
+  return response
 }
 
 async function sendRequest(path, options, method) {
   const headers = { 'Content-Type': 'application/json', ...options.headers }
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && csrfToken()) headers['X-CSRFToken'] = csrfToken()
-  const response = await fetch(`${API}${path}`, { ...options, credentials: 'include', headers })
-  if (!response.ok) await throwResponseError(response)
+  const response = await checkedFetch(path, { ...options, headers })
+  if (!response.ok) throw await responseError(response)
   if (response.status === 204) return null
   return response.json()
 }
@@ -51,25 +102,34 @@ function cachedLoader(pathForArgs) {
 }
 
 export const api = {
-  me: () => request('/auth/me/'),
+  me: async () => {
+    const version = sessionVersion
+    try {
+      const user = await freshGet('/auth/me/')
+      if (version === sessionVersion && sessionUserId !== user.id) resetSession(user)
+      return user
+    } catch (error) {
+      if (version === sessionVersion && error.status === 401) resetSession()
+      throw error
+    }
+  },
   login: async (username, password) => {
     const csrf = await request('/auth/csrf/')
     csrfTokenValue = csrf.csrfToken || ''
     const user = await request('/auth/login/', { method: 'POST', headers: { 'X-CSRFToken': csrfToken() }, body: JSON.stringify({ username, password }) })
-    csrfTokenValue = user.csrfToken || csrfTokenValue
-    clearResponseCache()
+    resetSession(user, user.csrfToken || csrfTokenValue)
     return user
   },
   logout: async () => {
     await request('/auth/logout/', { method: 'POST', headers: { 'X-CSRFToken': csrfToken() }, body: '{}' })
-    clearResponseCache()
+    resetSession()
   },
   settings: cachedLoader(() => '/settings/'),
   saveSettings: (data, partial = false) => request('/settings/', { method: partial ? 'PATCH' : 'PUT', body: JSON.stringify(data) }),
   changeCredentials: data => request('/auth/change-credentials/', { method: 'POST', body: JSON.stringify(data) }),
   download: async (path, filename) => {
-    const response = await fetch(`${API}${path}`, { credentials: 'include' })
-    if (!response.ok) await throwResponseError(response, true)
+    const response = await checkedFetch(path)
+    if (!response.ok) throw await responseError(response, true)
     const url = URL.createObjectURL(await response.blob())
     const link = document.createElement('a')
     link.href = url
