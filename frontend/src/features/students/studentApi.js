@@ -1,4 +1,4 @@
-import { request } from '../../api/client.js'
+import { freshGet, request } from '../../api/client.js'
 
 const SCALAR_FIELDS = ['student_id', 'full_name', 'grade', 'parent_phone', 'address']
 
@@ -46,4 +46,12 @@ export function patchStudent(id, body) {
 
 export function deleteStudent(id) {
   return request(`/students/${id}/`, { method: 'DELETE' })
+}
+
+export function loadStudentHistory(id) {
+  const numericId = Number(id)
+  if (!Number.isInteger(numericId) || numericId < 1) {
+    throw new Error('Choose a student')
+  }
+  return freshGet(`/students/${numericId}/fees/`)
 }

@@ -2,18 +2,18 @@ import { useEffect, useState } from 'react'
 import { api } from '../../api'
 import {
   ActionLink,
-  ConfirmModal,
   EmptyState,
   ErrorNotice,
   Field,
-  Modal,
   PageHeading,
   SectionTitle,
   Table,
 } from '../../components/Common'
+import { ConfirmDialog, Dialog } from '../../components/Dialog'
 import PageControls from '../../components/PageControls'
 import { useLoad } from '../../hooks/useLoad'
 import { usePagedList } from '../../hooks/usePagedList'
+import FeeHistory from './FeeHistory'
 import {
   buildStudentPatch,
   createStudent,
@@ -77,7 +77,7 @@ function validateStudentForm(values, incompatible) {
   return next
 }
 
-function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onClose }) {
+function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onViewHistory, onClose }) {
   const editing = Boolean(initial?.id)
   const [values, setValues] = useState(() => ({
     student_id: initial?.student_id || '',
@@ -173,7 +173,7 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onClo
       : `Are you sure you want to register ${displayName}?`
 
   return <>
-    <Modal title={editing ? 'Edit student' : 'Register student'} onClose={onClose}>
+    <Dialog title={editing ? 'Edit student' : 'Register student'} onClose={onClose} busy={saving}>
       <form onSubmit={submit} className="record-form" noValidate>
         <div className="form-grid">
           <Field label="Student ID">
@@ -331,11 +331,23 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onClo
         {formError && <p className="form-error" role="alert">{formError}</p>}
 
         <div className="form-footer">
-          {editing && (
-            <button type="button" className="danger-link" onClick={() => setConfirm('delete')}>
-              Delete
-            </button>
-          )}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
+            {editing && (
+              <button type="button" className="danger-link" onClick={() => setConfirm('delete')}>
+                Delete
+              </button>
+            )}
+            {editing && onViewHistory && (
+              <button
+                type="button"
+                className="text-action"
+                style={{ minHeight: '44px' }}
+                onClick={() => onViewHistory(initial)}
+              >
+                Fee history
+              </button>
+            )}
+          </div>
           <div className="form-actions">
             <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
             <button type="submit" className="primary-button compact">
@@ -344,10 +356,10 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onClo
           </div>
         </div>
       </form>
-    </Modal>
+    </Dialog>
 
     {confirm && (
-      <ConfirmModal
+      <ConfirmDialog
         title={confirm === 'delete' ? 'Confirm deletion' : 'Confirm changes'}
         message={confirmMessage}
         confirmLabel={confirm === 'delete' ? 'Delete record' : editing ? 'Save changes' : 'Confirm and save'}
@@ -365,6 +377,7 @@ export default function Students({ notify, reload }) {
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [grade, setGrade] = useState('All')
   const [editing, setEditing] = useState(null)
+  const [historyStudent, setHistoryStudent] = useState(null)
 
   useEffect(() => {
     const trimmed = search.trim()
@@ -456,9 +469,14 @@ export default function Students({ notify, reload }) {
               <td>{row.joined_date || '—'}</td>
               <td>{(row.class_names || []).join(', ') || '—'}</td>
               <td>
-                <ActionLink onClick={() => setEditing({ ...row, classes: row.classes || [] })}>
-                  Edit student
-                </ActionLink>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
+                  <ActionLink onClick={() => setEditing({ ...row, classes: row.classes || [] })}>
+                    Edit student
+                  </ActionLink>
+                  <ActionLink onClick={() => setHistoryStudent(row)}>
+                    Fee history
+                  </ActionLink>
+                </div>
               </td>
             </tr>
           ))}
@@ -494,7 +512,18 @@ export default function Students({ notify, reload }) {
         gradeOptions={gradeOptions}
         onSaved={handleSaved}
         onDeleted={handleDeleted}
+        onViewHistory={student => {
+          setEditing(null)
+          setHistoryStudent(student)
+        }}
         onClose={() => setEditing(null)}
+      />
+    )}
+
+    {historyStudent && (
+      <FeeHistory
+        student={historyStudent}
+        onClose={() => setHistoryStudent(null)}
       />
     )}
   </>

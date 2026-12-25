@@ -1,6 +1,6 @@
 from django.db.models import Q
 
-from tuition.models import Student
+from tuition.models import FeeRecord, Student
 from tuition.permissions import allows
 
 
@@ -19,3 +19,12 @@ def student_queryset(user, *, search="", grade=""):
     if grade_text:
         queryset = queryset.filter(grade__iexact=grade_text)
     return queryset
+
+
+def history_for(authorized_student):
+    """Return saved fees for an authorized student, including former classes, newest first."""
+    return (
+        FeeRecord.objects.filter(student=authorized_student)
+        .select_related("student", "tuition_class")
+        .order_by("-year", "-month", "-pk")
+    )
