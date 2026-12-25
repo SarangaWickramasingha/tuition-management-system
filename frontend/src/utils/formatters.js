@@ -13,3 +13,11 @@ export function localDate() {
   const now = new Date()
   return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-')
 }
+
+const colomboWeekdayFormat = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Colombo', weekday: 'long' })
+const colomboDateFormat = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Colombo', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+})
+
+export const colomboWeekday = (date = new Date()) => colomboWeekdayFormat.format(date)
+export const colomboDateLabel = (date = new Date()) => colomboDateFormat.format(date)
