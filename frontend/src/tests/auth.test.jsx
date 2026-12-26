@@ -130,9 +130,21 @@ test('only explicit page grants are routable', () => {
 
 test.each(['/', '/missing'])('teacher landing from %s only loads the assigned schedule', async path => {
   const fixture = { id: 4, teacher: 2, class_name: 'English', grade: 'Grade 8', day_of_week: 'Monday', time: '10:00' }
-  const fetch = vi.fn()
-    .mockResolvedValueOnce(Response.json(teacher))
-    .mockResolvedValueOnce(Response.json([fixture]))
+  const preview = {
+    month: 12,
+    year: 2026,
+    commission_percentage: 5,
+    totals: { total_collected: 3000, system_commission: 150, teacher_payout: 2850 },
+    teachers: [{ teacher_id: 2, teacher_name: 'Tutor', total_collected: 3000, system_commission: 150, teacher_payout: 2850 }],
+    classes: [{ class_id: 4, class_name: 'English', subject: 'English', teacher_id: 2, teacher_name: 'Tutor', enrolled_students: 1, total_collected: 3000, system_commission: 150, teacher_payout: 2850 }],
+  }
+  const fetch = vi.fn(url => {
+    if (url === '/api/auth/me/') return Promise.resolve(Response.json(teacher))
+    if (url === '/api/classes/') return Promise.resolve(Response.json([fixture]))
+    if (url.startsWith('/api/fees/teacher-summary/?')) return Promise.resolve(Response.json(preview))
+    if (url.startsWith('/api/statements/?')) return Promise.resolve(Response.json([]))
+    return Promise.reject(new Error(`Unexpected URL: ${url}`))
+  })
   const user = openApp(fetch, path)
   expect(await screen.findByText('English')).toBeTruthy()
   expect(screen.getByTestId('location').textContent).toBe('/classes')
@@ -140,6 +152,7 @@ test.each(['/', '/missing'])('teacher landing from %s only loads the assigned sc
   expect(within(nav).getAllByRole('link').map(link => link.pathname)).toEqual(['/classes', '/fees'])
   expect(screen.getByRole('link', { name: 'Tuition Register' }).pathname).toBe('/classes')
   expect(screen.queryByRole('button', { name: 'Add class' })).toBeNull()
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/auth/me/', '/api/classes/'])
 
   const menuButton = screen.getByRole('button', { name: 'Open navigation menu' })
   await user.click(menuButton)
@@ -151,8 +164,17 @@ test.each(['/', '/missing'])('teacher landing from %s only loads the assigned sc
   await user.click(within(nav).getByRole('link', { name: 'My payments' }))
   expect(nav.classList.contains('is-open')).toBe(false)
   expect(screen.getByRole('heading', { name: 'My payments' })).toBeTruthy()
+  expect(await screen.findByText('Preview')).toBeTruthy()
+  expect(await screen.findByText('No finalized statements for this period yet.')).toBeTruthy()
   expect(screen.queryByText('Fee register')).toBeNull()
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/auth/me/', '/api/classes/'])
+  expect(screen.queryByRole('tab', { name: 'Student Payment' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Add fee record' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Finalize' })).toBeNull()
+  const urls = fetch.mock.calls.map(([url]) => url)
+  expect(urls.slice(0, 2)).toEqual(['/api/auth/me/', '/api/classes/'])
+  expect(urls.some(url => url.startsWith('/api/fees/teacher-summary/?'))).toBe(true)
+  expect(urls.some(url => url.startsWith('/api/statements/?'))).toBe(true)
+  expect(urls.every(url => url !== '/api/fees/' && !url.startsWith('/api/fees/?'))).toBe(true)
 })
 
 test.each(['/students', '/teachers', '/settings'])('a teacher cannot mount %s by address', async path => {
