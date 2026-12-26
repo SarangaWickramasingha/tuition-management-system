@@ -9,14 +9,18 @@ import TeacherSummary from './TeacherSummary'
 import { feeFilters, getFee } from './feeApi'
 import { usePagedList } from '../../hooks/usePagedList'
 import PageControls from '../../components/PageControls'
+import { can } from '../auth/session'
 
-export default function Fees({ notify }) {
+const emptyClasses = () => Promise.resolve([])
+
+export default function Fees({ account, notify }) {
+  const isOffice = can(account, 'office')
   const [params, setParams] = useSearchParams()
   const status = params.get('status') || 'All'
   const [classId, setClassId] = useState('All')
   const [fromPeriod, setFromPeriod] = useState('')
   const [toPeriod, setToPeriod] = useState('')
-  const [tab, setTab] = useState('student')
+  const [tab, setTab] = useState(() => isOffice ? 'student' : 'teacher')
   const [teacherPeriod, setTeacherPeriod] = useState(() => localDate().slice(0, 7))
   const [adding, setAdding] = useState(false)
   const [detail, setDetail] = useState(null)
@@ -25,8 +29,9 @@ export default function Fees({ notify }) {
   const [detailBusy, setDetailBusy] = useState(false)
   const filters = feeFilters(status, classId, fromPeriod, toPeriod)
   const [registerVersion, setRegisterVersion] = useState(0)
-  const classes = useLoad(api.classes)
+  const classes = useLoad(isOffice ? api.classes : emptyClasses)
   const currentMonth = localDate().slice(0, 7)
+  const activeTab = isOffice ? tab : 'teacher'
 
   function changeStatus(value) {
     setParams(value === 'All' ? {} : { status: value }, { replace: true })
@@ -62,13 +67,21 @@ export default function Fees({ notify }) {
   const invalidRange = fromPeriod && toPeriod && fromPeriod > toPeriod
 
   return <>
-    <PageHeading title="Fee tracker" description="Manage recorded fees and review teacher payments."
-      action={tab === 'student' ? 'Add fee record' : null} onAction={() => setAdding(true)} />
+    <PageHeading
+      title={isOffice ? 'Fee tracker' : 'My payments'}
+      description={isOffice
+        ? 'Manage recorded fees and review teacher payments.'
+        : 'View your monthly payout previews and finalized statements.'}
+      action={isOffice && activeTab === 'student' ? 'Add fee record' : null}
+      onAction={() => setAdding(true)}
+    />
     <div className="payment-tabs" role="tablist" aria-label="Payment type">
-      <button role="tab" aria-selected={tab === 'student'} className={tab === 'student' ? 'payment-tab active' : 'payment-tab'} onClick={() => setTab('student')}>Student Payment</button>
-      <button role="tab" aria-selected={tab === 'teacher'} className={tab === 'teacher' ? 'payment-tab active' : 'payment-tab'} onClick={() => setTab('teacher')}>Teacher Payment</button>
+      {isOffice && (
+        <button role="tab" aria-selected={activeTab === 'student'} className={activeTab === 'student' ? 'payment-tab active' : 'payment-tab'} onClick={() => setTab('student')}>Student Payment</button>
+      )}
+      <button role="tab" aria-selected={activeTab === 'teacher'} className={activeTab === 'teacher' ? 'payment-tab active' : 'payment-tab'} onClick={() => setTab('teacher')}>Teacher Payment</button>
     </div>
-    {tab === 'student' ? <>
+    {isOffice && activeTab === 'student' ? <>
       <div className="filters fee-filters">
         <Field label="Status"><select value={status} onChange={event => changeStatus(event.target.value)}>
           <option>All</option><option>Paid</option><option>Unpaid</option>
@@ -105,7 +118,7 @@ export default function Fees({ notify }) {
         </Field>
         <button type="button" className="secondary-button" onClick={() => setTeacherPeriod(currentMonth)}>Current month</button>
       </div>
-      {teacherPeriod && <TeacherSummary key={teacherPeriod} period={teacherPeriod} />}
+      {teacherPeriod && <TeacherSummary key={teacherPeriod} period={teacherPeriod} account={account} />}
     </>}
   </>
 }

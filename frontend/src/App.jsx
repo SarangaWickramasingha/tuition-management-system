@@ -133,10 +133,7 @@ export default function App() {
     { path: '/students', label: 'Students', element: <Students notify={notify} reload={reload(api.students)} /> },
     {
       path: '/fees', label: office ? 'Fee tracker' : 'My payments',
-      // Until the teacher panel is connected, Fees always loads the student register.
-      element: office
-        ? <Fees account={user} notify={notify} />
-        : <PageHeading title="My payments" description="Personal payout reports are not available yet." />,
+      element: <Fees account={user} notify={notify} />,
     },
     {
       path: '/settings', label: 'Settings',
