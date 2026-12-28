@@ -11,6 +11,7 @@ frontend/dist/
 frontend/.env
 frontend/.env.*
 /mds/
+/mds 2/
 **/__pycache__/
 frontend/playwright-report/
 frontend/test-results/
