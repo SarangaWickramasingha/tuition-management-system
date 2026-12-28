@@ -1,0 +1,141 @@
+.student-name {
+  display: block;
+  color: #122c27;
+  font-weight: 700;
+}
+
+.student-code {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+  font-family: var(--font-mono, Consolas, monospace);
+}
+
+.student-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.student-row-actions .text-action,
+.student-mobile-actions .text-action {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 4px;
+}
+
+.students-mobile-list {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.student-enrollment-fieldset {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 12px 14px;
+  margin: 0;
+}
+
+.student-enrollment-fieldset legend {
+  padding: 0 6px;
+  font-weight: 700;
+  font-size: 13px;
+  color: #174d40;
+}
+
+.student-enrollment-list {
+  display: grid;
+  gap: 8px;
+}
+
+.student-enrollment-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  color: #173f36;
+  font-weight: 500;
+  font-size: 15px;
+}
+
+.student-enrollment-option.is-incompatible {
+  color: #973b32;
+  font-weight: 600;
+}
+
+.student-enrollment-option input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  flex: none;
+}
+
+.student-enrollment-conflict {
+  margin-bottom: 10px;
+}
+
+.student-enrollment-conflict-action {
+  margin-top: 6px;
+  color: #973b32;
+  text-decoration: underline;
+  min-height: 44px;
+}
+
+.student-enrollment-empty {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.student-join-date {
+  color: var(--muted);
+  font-size: 15px;
+  padding: 4px 0;
+  font-family: var(--font-mono, Consolas, monospace);
+}
+
+.student-form-secondary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.student-empty-copy {
+  margin: 0 0 12px;
+}
+
+.students-mobile-list :focus-visible,
+.student-enrollment-fieldset :focus-visible,
+.student-row-actions :focus-visible {
+  outline: 3px solid #1372a3;
+  outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  .students-mobile-list .mobile-record {
+    padding: 14px;
+  }
+
+  .students-mobile-list .mobile-record-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 380px) {
+  .students-mobile-list .mobile-record-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .students-mobile-list *,
+  .student-enrollment-fieldset * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

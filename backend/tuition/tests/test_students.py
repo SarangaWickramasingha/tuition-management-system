@@ -10,6 +10,7 @@ from rest_framework.test import APIClient, APIRequestFactory, APITestCase
 
 from tuition.models import Class, FeeRecord, Student, Teacher
 from tuition.models.account import TeacherAccount
+from tuition.models.audit import AuditEvent
 from tuition.pagination import list_response
 from tuition.selectors.students import history_for, student_queryset
 from tuition.serializers import FeeRecordSerializer
@@ -407,3 +408,52 @@ class StudentEnrollmentTests(APITestCase):
         )
         self.assertEqual(blocked_new_fee.status_code, 400)
         self.assertIn("tuition_class", blocked_new_fee.data)
+
+    def test_unlinked_student_delete_records_single_audit_event_and_linked_student_returns_409(self):
+        unlinked = self.create_student(student_id="ST50", full_name="Unlinked Student")
+        unlinked_pk = unlinked.data["id"]
+
+        deleted = self.client.delete(f"/api/students/{unlinked_pk}/")
+        self.assertEqual(deleted.status_code, 204)
+        self.assertFalse(Student.objects.filter(pk=unlinked_pk).exists())
+        events = list(
+            AuditEvent.objects.filter(action="record.deleted", entity="Student", entity_id=str(unlinked_pk))
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].actor.username, "office_students")
+
+        linked = self.create_student(student_id="ST51", full_name="Linked Student", classes=[self.g10_maths.pk])
+        linked_pk = linked.data["id"]
+        fee = self.client.post(
+            "/api/fees/",
+            {
+                "student": linked_pk,
+                "tuition_class": self.g10_maths.pk,
+                "month": 12,
+                "year": 2026,
+                "amount": "3000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(fee.status_code, 201, fee.data)
+
+        blocked = self.client.delete(f"/api/students/{linked_pk}/")
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(
+            blocked.data["detail"],
+            "This student has saved fee records. Keep the student to preserve their payment history.",
+        )
+        self.assertTrue(Student.objects.filter(pk=linked_pk).exists())
+        self.assertFalse(
+            AuditEvent.objects.filter(action="record.deleted", entity="Student", entity_id=str(linked_pk)).exists()
+        )
+
+    def test_audit_failure_rolls_back_student_deletion(self):
+        created = self.create_student(student_id="ST52", full_name="Rollback Student")
+        student_pk = created.data["id"]
+
+        with patch("tuition.views.base.record_event", side_effect=RuntimeError("audit offline")):
+            with self.assertRaises(RuntimeError):
+                self.client.delete(f"/api/students/{student_pk}/")
+
+        self.assertTrue(Student.objects.filter(pk=student_pk).exists())

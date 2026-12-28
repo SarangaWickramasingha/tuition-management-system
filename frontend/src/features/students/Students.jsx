@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../../api'
 import {
   ActionLink,
@@ -10,6 +10,7 @@ import {
   Table,
 } from '../../components/Common'
 import { ConfirmDialog, Dialog } from '../../components/Dialog'
+import { MobileRecord } from '../../components/MobileRecord'
 import PageControls from '../../components/PageControls'
 import { useLoad } from '../../hooks/useLoad'
 import { usePagedList } from '../../hooks/usePagedList'
@@ -21,6 +22,28 @@ import {
   normalizeClassIds,
   patchStudent,
 } from './studentApi'
+import './students.css'
+
+const PHONE_MEDIA_QUERY = '(max-width: 767px)'
+
+function useIsPhone() {
+  const [isPhone, setIsPhone] = useState(() => (
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(PHONE_MEDIA_QUERY).matches
+      : false
+  ))
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
+    const media = window.matchMedia(PHONE_MEDIA_QUERY)
+    const update = event => setIsPhone(event.matches)
+    setIsPhone(media.matches)
+    media.addEventListener?.('change', update)
+    return () => media.removeEventListener?.('change', update)
+  }, [])
+
+  return isPhone
+}
 
 const phonePattern = /^\+?[0-9][0-9\s-]*$/
 const studentIdPattern = /^[A-Za-z0-9_-]+$/
@@ -77,7 +100,16 @@ function validateStudentForm(values, incompatible) {
   return next
 }
 
-function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onViewHistory, onClose }) {
+function StudentForm({
+  initial,
+  classes,
+  gradeOptions,
+  fallbackFocus,
+  onSaved,
+  onDeleted,
+  onViewHistory,
+  onClose,
+}) {
   const editing = Boolean(initial?.id)
   const [values, setValues] = useState(() => ({
     student_id: initial?.student_id || '',
@@ -153,7 +185,7 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
     setSaving(true)
     try {
       await deleteStudent(initial.id)
-      onDeleted()
+      onDeleted(initial.id)
       onClose()
     } catch (deleteError) {
       const mapped = parseServerErrors(deleteError)
@@ -173,7 +205,12 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
       : `Are you sure you want to register ${displayName}?`
 
   return <>
-    <Dialog title={editing ? 'Edit student' : 'Register student'} onClose={onClose} busy={saving}>
+    <Dialog
+      title={editing ? 'Edit student' : 'Register student'}
+      onClose={onClose}
+      busy={saving}
+      fallbackFocus={fallbackFocus}
+    >
       <form onSubmit={submit} className="record-form" noValidate>
         <div className="form-grid">
           <Field label="Student ID">
@@ -235,20 +272,15 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
           {editing && initial.joined_date && (
             <div className="field span-2">
               <span>Registration date</span>
-              <div style={{ color: 'var(--muted)', fontSize: '15px', padding: '4px 0' }}>{initial.joined_date}</div>
+              <div className="student-join-date">{initial.joined_date}</div>
             </div>
           )}
 
-          <fieldset
-            className="field span-2"
-            style={{ border: '1px solid var(--line)', borderRadius: '9px', padding: '12px 14px', margin: 0 }}
-          >
-            <legend style={{ padding: '0 6px', fontWeight: 700, fontSize: '13px', color: '#174d40' }}>
-              Enrolled classes (same grade)
-            </legend>
+          <fieldset className="field span-2 student-enrollment-fieldset">
+            <legend>Enrolled classes (same grade)</legend>
 
             {incompatibleClasses.length > 0 && (
-              <div className="form-error" role="alert" style={{ marginBottom: '10px' }}>
+              <div className="form-error student-enrollment-conflict" role="alert">
                 <div>
                   Incompatible classes for {values.grade}:{' '}
                   {incompatibleClasses.map(item => `${item.class_name} (${item.grade})`).join(', ')}.
@@ -256,8 +288,7 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
                 </div>
                 <button
                   type="button"
-                  className="text-action"
-                  style={{ marginTop: '6px', color: '#973b32', textDecoration: 'underline', minHeight: '44px' }}
+                  className="text-action student-enrollment-conflict-action"
                   onClick={removeIncompatible}
                 >
                   Remove incompatible classes
@@ -265,15 +296,11 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
               </div>
             )}
 
-            <div style={{ display: 'grid', gap: '8px' }}>
+            <div className="student-enrollment-list">
               {incompatibleClasses.map(item => (
-                <label
-                  key={item.id}
-                  style={{ display: 'flex', alignItems: 'center', gap: '10px', minHeight: '44px', color: '#973b32', fontWeight: 600, fontSize: '15px' }}
-                >
+                <label key={item.id} className="student-enrollment-option is-incompatible">
                   <input
                     type="checkbox"
-                    style={{ width: '18px', height: '18px', minHeight: '18px', flex: 'none' }}
                     checked={selectedSet.has(Number(item.id))}
                     onChange={() => toggleClass(item.id)}
                   />
@@ -282,13 +309,9 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
               ))}
 
               {eligibleClasses.map(item => (
-                <label
-                  key={item.id}
-                  style={{ display: 'flex', alignItems: 'center', gap: '10px', minHeight: '44px', color: '#173f36', fontWeight: 500, fontSize: '15px' }}
-                >
+                <label key={item.id} className="student-enrollment-option">
                   <input
                     type="checkbox"
-                    style={{ width: '18px', height: '18px', minHeight: '18px', flex: 'none' }}
                     checked={selectedSet.has(Number(item.id))}
                     onChange={() => toggleClass(item.id)}
                   />
@@ -297,13 +320,9 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
               ))}
 
               {extraSelectedIds.map(id => (
-                <label
-                  key={`extra-${id}`}
-                  style={{ display: 'flex', alignItems: 'center', gap: '10px', minHeight: '44px', color: '#173f36', fontWeight: 500, fontSize: '15px' }}
-                >
+                <label key={`extra-${id}`} className="student-enrollment-option">
                   <input
                     type="checkbox"
-                    style={{ width: '18px', height: '18px', minHeight: '18px', flex: 'none' }}
                     checked
                     onChange={() => toggleClass(id)}
                   />
@@ -312,13 +331,13 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
               ))}
 
               {!values.grade && (
-                <p style={{ margin: '4px 0', color: 'var(--muted)', fontSize: '14px', fontWeight: 400 }}>
+                <p className="student-enrollment-empty">
                   Choose a grade to view eligible classes. You can also register without classes.
                 </p>
               )}
 
               {values.grade && eligibleClasses.length === 0 && incompatibleClasses.length === 0 && extraSelectedIds.length === 0 && (
-                <p style={{ margin: '4px 0', color: 'var(--muted)', fontSize: '14px', fontWeight: 400 }}>
+                <p className="student-enrollment-empty">
                   No classes scheduled for {values.grade} yet. You can save without classes.
                 </p>
               )}
@@ -331,9 +350,9 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
         {formError && <p className="form-error" role="alert">{formError}</p>}
 
         <div className="form-footer">
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
+          <div className="student-form-secondary-actions">
             {editing && (
-              <button type="button" className="danger-link" onClick={() => setConfirm('delete')}>
+              <button type="button" className="danger-link" disabled={saving} onClick={() => setConfirm('delete')}>
                 Delete
               </button>
             )}
@@ -341,7 +360,7 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
               <button
                 type="button"
                 className="text-action"
-                style={{ minHeight: '44px' }}
+                disabled={saving}
                 onClick={() => onViewHistory(initial)}
               >
                 Fee history
@@ -349,8 +368,8 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
             )}
           </div>
           <div className="form-actions">
-            <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
-            <button type="submit" className="primary-button compact">
+            <button type="button" className="secondary-button" disabled={saving} onClick={onClose}>Cancel</button>
+            <button type="submit" className="primary-button compact" disabled={saving}>
               {editing ? 'Save changes' : 'Continue'}
             </button>
           </div>
@@ -365,6 +384,7 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
         confirmLabel={confirm === 'delete' ? 'Delete record' : editing ? 'Save changes' : 'Confirm and save'}
         danger={confirm === 'delete'}
         busy={saving}
+        fallbackFocus={fallbackFocus}
         onConfirm={confirm === 'delete' ? confirmDelete : confirmSave}
         onCancel={() => setConfirm('')}
       />
@@ -373,11 +393,14 @@ function StudentForm({ initial, classes, gradeOptions, onSaved, onDeleted, onVie
 }
 
 export default function Students({ notify, reload }) {
+  const isPhone = useIsPhone()
+  const directoryHeadingRef = useRef(null)
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [grade, setGrade] = useState('All')
   const [editing, setEditing] = useState(null)
   const [historyStudent, setHistoryStudent] = useState(null)
+  const [deletedIds, setDeletedIds] = useState([])
 
   useEffect(() => {
     const trimmed = search.trim()
@@ -399,8 +422,18 @@ export default function Students({ notify, reload }) {
   } = usePagedList('/students/', { search: debouncedSearch, grade }, 20)
   const { data: classes } = useLoad(api.classes)
 
-  const rows = data?.results ?? []
-  const totalCount = data?.count
+  useEffect(() => {
+    if (data && deletedIds.length) {
+      const present = new Set((data.results || []).map(row => row.id))
+      setDeletedIds(current => {
+        const next = current.filter(id => present.has(id))
+        return next.length === current.length ? current : next
+      })
+    }
+  }, [data, deletedIds.length])
+
+  const rows = (data?.results ?? []).filter(row => !deletedIds.includes(row.id))
+  const totalCount = data ? Math.max(0, (data.count ?? 0) - deletedIds.filter(id => (data.results ?? []).some(row => row.id === id)).length) : undefined
   const gradeOptions = [
     ...Array.from({ length: 13 }, (_, index) => `Grade ${index + 1}`),
     ...new Set(rows.map(row => row.grade).filter(value => !/^Grade (?:[1-9]|1[0-3])$/.test(value))),
@@ -413,7 +446,10 @@ export default function Students({ notify, reload }) {
     reloadStudents()
   }
 
-  function handleDeleted() {
+  function handleDeleted(deletedId) {
+    if (deletedId !== undefined) {
+      setDeletedIds(current => (current.includes(deletedId) ? current : [...current, deletedId]))
+    }
     notify('Student deleted')
     reload?.()
     reloadStudents()
@@ -449,38 +485,71 @@ export default function Students({ notify, reload }) {
       </Field>
     </div>
 
-    <SectionTitle title="Student directory" count={data ? totalCount : undefined} />
+    <SectionTitle
+      title="Student directory"
+      count={data ? totalCount : undefined}
+      headingRef={directoryHeadingRef}
+    />
     <ErrorNotice error={error ? (error.message || 'Unable to load students.') : ''} onRetry={reloadStudents} />
 
     {busy && !rows.length ? (
       <EmptyState>Loading students…</EmptyState>
     ) : error && !data ? null : rows.length ? (
       <>
-        <Table headers={['Student', 'Grade', 'Guardian phone', 'Address', 'Registration date', 'Enrolled classes', 'Action']}>
-          {rows.map(row => (
-            <tr key={row.id}>
-              <td>
-                <span className="strong" style={{ display: 'block', color: '#122c27', fontWeight: 700 }}>{row.full_name}</span>
-                <span style={{ display: 'block', fontSize: '13px', color: 'var(--muted)' }}>{row.student_id}</span>
-              </td>
-              <td>{row.grade}</td>
-              <td>{row.parent_phone}</td>
-              <td>{row.address || '—'}</td>
-              <td>{row.joined_date || '—'}</td>
-              <td>{(row.class_names || []).join(', ') || '—'}</td>
-              <td>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
-                  <ActionLink onClick={() => setEditing({ ...row, classes: row.classes || [] })}>
-                    Edit student
-                  </ActionLink>
-                  <ActionLink onClick={() => setHistoryStudent(row)}>
-                    Fee history
-                  </ActionLink>
-                </div>
-              </td>
-            </tr>
-          ))}
-        </Table>
+        {isPhone ? (
+          <div className="students-mobile-list" aria-label="Student records">
+            {rows.map(row => (
+              <MobileRecord
+                key={row.id}
+                title={row.full_name}
+                subtitle={row.student_id}
+                fields={[
+                  { label: 'Grade', value: row.grade },
+                  { label: 'Guardian phone', value: row.parent_phone },
+                  { label: 'Address', value: row.address || '—' },
+                  { label: 'Registration date', value: row.joined_date || '—' },
+                  { label: 'Enrolled classes', value: (row.class_names || []).join(', ') || '—' },
+                ]}
+                action={
+                  <div className="student-mobile-actions student-row-actions">
+                    <ActionLink onClick={() => setEditing({ ...row, classes: row.classes || [] })}>
+                      Edit student
+                    </ActionLink>
+                    <ActionLink onClick={() => setHistoryStudent(row)}>
+                      Fee history
+                    </ActionLink>
+                  </div>
+                }
+              />
+            ))}
+          </div>
+        ) : (
+          <Table headers={['Student', 'Grade', 'Guardian phone', 'Address', 'Registration date', 'Enrolled classes', 'Action']}>
+            {rows.map(row => (
+              <tr key={row.id}>
+                <td>
+                  <span className="student-name">{row.full_name}</span>
+                  <span className="student-code">{row.student_id}</span>
+                </td>
+                <td>{row.grade}</td>
+                <td>{row.parent_phone}</td>
+                <td>{row.address || '—'}</td>
+                <td>{row.joined_date || '—'}</td>
+                <td>{(row.class_names || []).join(', ') || '—'}</td>
+                <td>
+                  <div className="student-row-actions">
+                    <ActionLink onClick={() => setEditing({ ...row, classes: row.classes || [] })}>
+                      Edit student
+                    </ActionLink>
+                    <ActionLink onClick={() => setHistoryStudent(row)}>
+                      Fee history
+                    </ActionLink>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </Table>
+        )}
         <PageControls
           page={page}
           pageSize={20}
@@ -491,7 +560,7 @@ export default function Students({ notify, reload }) {
       </>
     ) : hasFilters ? (
       <EmptyState>
-        <p style={{ margin: '0 0 12px' }}>No students match these filters.</p>
+        <p className="student-empty-copy">No students match these filters.</p>
         <button
           type="button"
           className="secondary-button"
@@ -510,6 +579,7 @@ export default function Students({ notify, reload }) {
         initial={editing}
         classes={classes || []}
         gradeOptions={gradeOptions}
+        fallbackFocus={directoryHeadingRef}
         onSaved={handleSaved}
         onDeleted={handleDeleted}
         onViewHistory={student => {
