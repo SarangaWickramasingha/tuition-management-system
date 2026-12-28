@@ -280,3 +280,44 @@ class ClassTimeBoundaryReviewTests(APITestCase):
         self.course.refresh_from_db()
         self.assertIsNone(self.course.end_time)
 
+
+@override_settings(
+    SECURE_SSL_REDIRECT=False,
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class ClassScheduleQueryReviewTests(APITestCase):
+    def setUp(self):
+        user = get_user_model().objects.create_user(username="office")
+        user.groups.add(Group.objects.get_or_create(name="Office")[0])
+        self.client.force_authenticate(user)
+        self.teachers = []
+        for index in range(3):
+            self.teachers.append(Teacher.objects.create(
+                name=f"Teacher {index}", email=f"teacher{index}@example.com",
+                phone=f"077000009{index}", subject="Maths",
+            ))
+        for index in range(12):
+            Class.objects.create(
+                class_name=f"Boundary Class {index}", grade="Grade 10",
+                day_of_week="Monday" if index % 2 == 0 else "Tuesday",
+                time=f"{6 + index // 6:02d}:{(index % 6) * 10:02d}",
+                monthly_fee="2000.00", teacher=self.teachers[index % 3],
+            )
+
+    def test_schedule_queries_load_teacher_labels_without_per_class_lookups(self):
+        with self.assertNumQueries(5):
+            week = self.client.get("/api/classes/")
+        with self.assertNumQueries(5):
+            day = self.client.get("/api/classes/?day=Monday")
+
+        self.assertEqual(week.status_code, 200)
+        self.assertEqual(day.status_code, 200)
+        self.assertEqual(len(week.data), 12)
+        self.assertEqual(len(day.data), 6)
+        self.assertEqual({row["teacher_name"] for row in week.data}, {teacher.name for teacher in self.teachers})
+        for row in week.data:
+            self.assertIsNotNone(row["teacher_joined_date"])
+        for row in day.data:
+            self.assertEqual(row["day_of_week"], "Monday")
+            self.assertIn(row["teacher_name"], {teacher.name for teacher in self.teachers})
+

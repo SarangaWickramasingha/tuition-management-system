@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -165,4 +167,29 @@ test('simultaneous classes and a class crossing the old 21:00 boundary are all s
   for (const item of boundaryClasses) {
     expect(within(section).getByText(item.class_name)).toBeTruthy()
   }
+})
+
+test('an early lesson and its teacher are visible text, with keyboard order and phone styles intact', async () => {
+  const user = userEvent.setup()
+  const onViewChange = vi.fn()
+  render(<Schedule classes={mondayClasses} today="Monday" view="today" onViewChange={onViewChange} />)
+
+  const lesson = screen.getByText('Dawn Maths').closest('.calendar-class')
+  expect(lesson.textContent).toContain('06:30–07:30')
+  expect(lesson.textContent).toContain('Dawn Maths')
+  expect(within(lesson).getByText('Alice').tagName).toBe('SMALL')
+
+  const controls = screen.getByRole('group', { name: 'Schedule view' })
+  await user.tab()
+  expect(controls.contains(document.activeElement)).toBe(true)
+  expect(document.activeElement.textContent).toBe('Today')
+  await user.tab()
+  expect(document.activeElement.textContent).toBe('Week')
+  await user.keyboard('{Enter}')
+  expect(onViewChange).toHaveBeenCalledWith('week')
+
+  const css = readFileSync(resolve(process.cwd(), 'src/styles/app.css'), 'utf8')
+  expect(css).toMatch(/@media\(max-width:767px\)\{\.week-columns\{display:grid;grid-template-columns:1fr;min-width:0/)
+  expect(css).toContain('@media(max-width:380px)')
+  expect(css).toContain('@media(prefers-reduced-motion:reduce)')
 })
