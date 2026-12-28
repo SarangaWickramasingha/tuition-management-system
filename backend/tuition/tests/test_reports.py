@@ -7,8 +7,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
-from django.core.signals import request_finished
-from django.db import close_old_connections, connection
+from django.db import connection
 from django.http import FileResponse
 from django.test import SimpleTestCase, override_settings
 from django.urls import resolve
@@ -561,12 +560,8 @@ class Day08ExportsHealthLoggingTests(APITestCase):
                     response["Content-Disposition"],
                     'attachment; filename="tuition-database.sqlite3"',
                 )
-                try:
-                    request_finished.disconnect(close_old_connections)
-                    self.assertEqual(b"".join(response.streaming_content), payload)
-                    response.close()
-                finally:
-                    request_finished.connect(close_old_connections)
+                self.assertEqual(b"".join(response.streaming_content), payload)
+                self.assertTrue(response.closed)
                 self.assertTrue(opened["handle"].closed)
                 self.assertFalse(connection.closed_in_transaction)
                 self.assertGreaterEqual(Group.objects.count(), 1)
