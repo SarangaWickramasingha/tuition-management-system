@@ -3,6 +3,7 @@ import { api, subscribeToCacheUpdates } from '../../api'
 import { ConfirmModal, EmptyState, ErrorNotice, Field, PageHeading } from '../../components/Common'
 import { can } from '../auth/session'
 import AuditHistory from './AuditHistory'
+import { settingsTimestamp } from './settingsApi'
 
 const blankCredentials = { current_username: '', current_password: '', new_username: '', new_password: '', confirm_new_password: '' }
 
@@ -25,6 +26,7 @@ export default function Settings({ account, onAccountChange }) {
   const [confirm, setConfirm] = useState(null)
   const [backupError, setBackupError] = useState('')
   const [backupBusy, setBackupBusy] = useState(false)
+  const [auditRefresh, setAuditRefresh] = useState(0)
 
   useEffect(() => {
     const unsubscribe = subscribeToCacheUpdates((key, data) => {
@@ -72,6 +74,7 @@ export default function Settings({ account, onAccountChange }) {
       const updated = await api.saveSettings(settings)
       setSettings(updated)
       setSettingsSuccess('Settings saved successfully.')
+      setAuditRefresh(value => value + 1)
       setConfirm(null)
     } catch (error) {
       setSettingsError(error.message)
@@ -133,8 +136,13 @@ export default function Settings({ account, onAccountChange }) {
         </div>
       </Section>
 
-      <Section title="Fee & commission settings" description="Set the system commission used to calculate teacher payouts.">
-        <div className="settings-form"><div className="settings-fields">
+      <Section title="Fee & commission settings" description="Commission changes apply only to open/live payout previews and do not change already finalized/closed statements.">
+        <div className="settings-form">
+          <p className="audit-muted">
+            Last updated:{' '}
+            <time dateTime={settings.updated_at || undefined}>{settingsTimestamp(settings.updated_at)}</time>
+          </p>
+          <div className="settings-fields">
           <Field label="Default commission (%)"><input type="number" min="0" max="100" step="0.01" value={settings.commission_percentage} onChange={event => setSetting('commission_percentage', event.target.value)} required /></Field>
         </div>
           {settingsError && <p className="form-error" role="alert">{settingsError}</p>}{settingsSuccess && <p className="form-success" role="status">{settingsSuccess}</p>}
@@ -157,7 +165,7 @@ export default function Settings({ account, onAccountChange }) {
         {backupError && <p className="form-error" role="alert">{backupError}</p>}
       </Section>
 
-      {canReadAudit && <AuditHistory />}
+      {canReadAudit && <AuditHistory refreshKey={auditRefresh} />}
     </div>}
     {confirm === 'credentials' && <ConfirmModal title="Confirm credential update" message="Are you sure you want to update your admin credentials?" confirmLabel="Update credentials" busy={credentialsBusy} onConfirm={saveCredentials} onCancel={() => setConfirm(null)} />}
     {confirm === 'settings' && <ConfirmModal title="Save institute settings" message="Are you sure you want to save these institute and commission settings?" confirmLabel="Save settings" busy={settingsSaving} onConfirm={saveSettings} onCancel={() => setConfirm(null)} />}

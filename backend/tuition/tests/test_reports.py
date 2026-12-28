@@ -1,15 +1,24 @@
 from decimal import Decimal
+import logging
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
+from django.db import connection
+from django.http import FileResponse
 from django.test import SimpleTestCase, override_settings
+from django.urls import resolve
+from rest_framework.permissions import IsAdminUser
 from rest_framework.test import APITestCase
 
 from tuition.models import Class, FeeRecord, Student, SystemSettings, Teacher
 from tuition.models.account import TeacherAccount
 from tuition.models.audit import AuditEvent
 from tuition.models.statement import Adjustment, Statement
+from tuition.permissions import SettingsAccess
 from tuition.services.payouts import split_collection
 
 
@@ -440,3 +449,253 @@ class StatementApiTests(APITestCase):
         )
         self.assertEqual(valid.status_code, 201)
         self.assertEqual(valid.data["teacher_id"], self.teacher_a.pk)
+
+
+@override_settings(
+    SECURE_SSL_REDIRECT=False,
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class Day08ExportsHealthLoggingTests(APITestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.admin_group = Group.objects.create(name="Administrators")
+        self.office_group = Group.objects.create(name="Office")
+
+        self.admin_password = "Initial-Strong-Password-123!"
+        self.admin = User.objects.create_user(
+            username="d8_admin",
+            password=self.admin_password,
+            is_staff=True,
+        )
+        self.admin.groups.add(self.admin_group)
+        self.office = User.objects.create_user(username="d8_office")
+        self.office.groups.add(self.office_group)
+        self.staff_only = User.objects.create_user(username="d8_staff_only", is_staff=True)
+
+        self.teacher = Teacher.objects.create(
+            name="Day8 Teacher", subject="Maths", phone="0770000101", email="d8-teacher@example.com",
+        )
+        self.teacher_user = User.objects.create_user(username="d8_teacher_user")
+        TeacherAccount.objects.create(user=self.teacher_user, teacher=self.teacher)
+        self.course = Class.objects.create(
+            class_name="Maths D8", grade="Grade 10", day_of_week="Monday",
+            time="15:00", monthly_fee=Decimal("3000.00"), teacher=self.teacher,
+        )
+        self.student = Student.objects.create(
+            student_id="D8ST01", full_name="Private Student Name",
+            grade="Grade 10", parent_phone="0779998887", address="99 Private Lane",
+        )
+        self.student.classes.add(self.course)
+        self.fee = FeeRecord.objects.create(
+            student=self.student, tuition_class=self.course, month=12, year=2026,
+            amount=Decimal("3000.00"), status=FeeRecord.Status.PAID,
+        )
+
+    @staticmethod
+    def _formatted_events(logs):
+        formatter = logging.getLogger("tuition.events").handlers[0].formatter
+        return "\n".join(formatter.format(record) for record in logs.records)
+
+    def test_valid_csv_exports_return_expected_bom_headers_and_filenames(self):
+        self.client.force_authenticate(self.admin)
+        expected = {
+            "students": "student_id,full_name,grade,parent_phone,address,joined_date",
+            "classes": "class_name,grade,teacher__name,day_of_week,time,end_time,monthly_fee,created_at",
+            "fees": "student__student_id,student__full_name,tuition_class__class_name,month,year,amount,status,paid_date",
+        }
+        for kind, header in expected.items():
+            with self.subTest(kind=kind):
+                response = self.client.get(f"/api/settings/export/?type={kind}")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response["Content-Type"], "text/csv; charset=utf-8")
+                self.assertEqual(
+                    response["Content-Disposition"],
+                    f'attachment; filename="tuition-{kind}.csv"',
+                )
+                self.assertTrue(response.content.startswith(b"\xef\xbb\xbf"))
+                lines = response.content.decode("utf-8-sig").splitlines()
+                self.assertEqual(lines[0], header)
+                self.assertEqual(len(lines), 2)
+
+    def test_invalid_export_returns_400_logs_export_failed_and_ignores_spoofed_request_id(self):
+        self.client.force_authenticate(self.admin)
+        with self.assertLogs("tuition.events", level="INFO") as logs:
+            response = self.client.get(
+                "/api/settings/export/?type=Private Student Name",
+                HTTP_X_REQUEST_ID="spoofed-client-id",
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertNotEqual(response["X-Request-ID"], "spoofed-client-id")
+        self.assertEqual(response.json(), {"type": "Choose students, classes, or fees."})
+        output = self._formatted_events(logs)
+        self.assertIn(f"request_id={response['X-Request-ID']}", output)
+        self.assertIn("route=settings-export event=export.failed status=400", output)
+        self.assertNotIn("Private Student Name", output)
+        self.assertNotIn("spoofed-client-id", output)
+
+    def test_file_based_sqlite_backup_streams_and_closes_handle(self):
+        self.client.force_authenticate(self.admin)
+        payload = b"SQLite format 3\x00disposable-backup-test"
+        with tempfile.NamedTemporaryFile(suffix=".sqlite3", delete=False) as tmp:
+            tmp.write(payload)
+            temp_path = Path(tmp.name)
+        opened = {}
+        real_open = Path.open
+
+        def tracking_open(path_obj, *args, **kwargs):
+            handle = real_open(path_obj, *args, **kwargs)
+            if path_obj == temp_path:
+                opened["handle"] = handle
+            return handle
+
+        fake_conn = SimpleNamespace(vendor="sqlite", settings_dict={"NAME": temp_path})
+        try:
+            with patch("tuition.services.exports.connection", fake_conn):
+                with patch.object(Path, "open", tracking_open):
+                    response = self.client.get("/api/settings/backup/")
+                self.assertEqual(response.status_code, 200)
+                self.assertIsInstance(response, FileResponse)
+                self.assertEqual(response["Content-Type"], "application/x-sqlite3")
+                self.assertEqual(
+                    response["Content-Disposition"],
+                    'attachment; filename="tuition-database.sqlite3"',
+                )
+                self.assertEqual(b"".join(response.streaming_content), payload)
+                response.close()
+                self.assertTrue(opened["handle"].closed)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+    def test_backup_closes_stream_if_fileresponse_creation_fails(self):
+        self.client.force_authenticate(self.admin)
+        with tempfile.NamedTemporaryFile(suffix=".sqlite3", delete=False) as tmp:
+            tmp.write(b"fake")
+            temp_path = Path(tmp.name)
+        opened = {}
+        real_open = Path.open
+
+        def tracking_open(path_obj, *args, **kwargs):
+            handle = real_open(path_obj, *args, **kwargs)
+            if path_obj == temp_path:
+                opened["handle"] = handle
+            return handle
+
+        fake_conn = SimpleNamespace(vendor="sqlite", settings_dict={"NAME": temp_path})
+        try:
+            with patch("tuition.services.exports.connection", fake_conn):
+                with patch.object(Path, "open", tracking_open):
+                    with patch("tuition.views.settings.FileResponse", side_effect=RuntimeError("boom")):
+                        with self.assertRaises(RuntimeError):
+                            self.client.get("/api/settings/backup/")
+            self.assertTrue(opened["handle"].closed)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+    def test_backup_rejects_in_memory_and_non_sqlite_and_logs_backup_failed(self):
+        self.client.force_authenticate(self.admin)
+        expected_msg = {
+            "detail": "Database backup download is available only when using a file-based SQLite database."
+        }
+        cases = (
+            ("sqlite", ":memory:"),
+            ("sqlite", "file:memorydb_default?mode=memory&cache=shared"),
+            ("sqlite", "file:memorydb_other?mode=memory"),
+            ("postgresql", "tuition_db"),
+        )
+        for vendor, name in cases:
+            with self.subTest(vendor=vendor, name=name):
+                fake_conn = SimpleNamespace(vendor=vendor, settings_dict={"NAME": name})
+                with patch("tuition.services.exports.connection", fake_conn):
+                    with self.assertLogs("tuition.events", level="INFO") as logs:
+                        response = self.client.get("/api/settings/backup/")
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json(), expected_msg)
+                output = self._formatted_events(logs)
+                self.assertIn(f"request_id={response['X-Request-ID']}", output)
+                self.assertIn("route=settings-backup event=backup.failed status=400", output)
+
+    def test_health_check_success_failure_logging_and_logger_resilience(self):
+        with patch("tuition.views.health.log_event") as mocked_log:
+            ok = self.client.get("/api/health/")
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.json(), {"status": "ok"})
+        self.assertTrue(ok["X-Request-ID"])
+        mocked_log.assert_not_called()
+
+        with patch.object(
+            connection,
+            "ensure_connection",
+            side_effect=RuntimeError("db password=super-secret-value"),
+        ):
+            with self.assertLogs("tuition.events", level="INFO") as logs:
+                down = self.client.get("/api/health/")
+        self.assertEqual(down.status_code, 503)
+        self.assertEqual(down.json(), {"status": "unavailable"})
+        output = self._formatted_events(logs)
+        self.assertIn(f"request_id={down['X-Request-ID']}", output)
+        self.assertIn("route=health-check event=health.unavailable status=503", output)
+        self.assertNotIn("super-secret-value", output)
+        self.assertNotIn("password", output)
+
+        with patch.object(connection, "ensure_connection", side_effect=RuntimeError("db down")):
+            with patch("tuition.observability.logger.info", side_effect=RuntimeError("log down")):
+                resilient = self.client.get("/api/health/")
+        self.assertEqual(resilient.status_code, 503)
+        self.assertEqual(resilient.json(), {"status": "unavailable"})
+
+    def test_settings_permissions_are_deduplicated_and_block_unauthorized_users(self):
+        for route in (
+            "/api/settings/",
+            "/api/auth/change-credentials/",
+            "/api/settings/export/",
+            "/api/settings/backup/",
+        ):
+            with self.subTest(route=route):
+                resolved = resolve(route)
+                perms = resolved.func.initkwargs["permission_classes"]
+                self.assertIn(IsAdminUser, perms)
+                self.assertEqual(perms.count(SettingsAccess), 1)
+
+        for user in (None, self.office, self.teacher_user, self.staff_only):
+            with self.subTest(user=user):
+                self.client.force_authenticate(user)
+                self.assertEqual(self.client.get("/api/settings/export/?type=students").status_code, 403)
+                self.assertEqual(self.client.get("/api/settings/backup/").status_code, 403)
+
+    def test_settings_and_credential_logs_exclude_secrets_and_pii(self):
+        self.client.force_authenticate(self.admin)
+        with self.assertLogs("tuition.events", level="INFO") as settings_logs:
+            settings_res = self.client.patch(
+                "/api/settings/",
+                {
+                    "commission_percentage": "10.00",
+                    "institute_name": "Secret Institute Name",
+                    "phone": "0117776665",
+                    "address": "77 Private Road",
+                },
+                format="json",
+            )
+        self.assertEqual(settings_res.status_code, 200)
+        settings_output = self._formatted_events(settings_logs)
+        self.assertIn("route=system-settings event=settings.updated status=200", settings_output)
+        for forbidden in ("Secret Institute Name", "0117776665", "77 Private Road"):
+            self.assertNotIn(forbidden, settings_output)
+
+        new_password = "New-Strong-Password-456!"
+        with self.assertLogs("tuition.events", level="INFO") as cred_logs:
+            cred_res = self.client.post(
+                "/api/auth/change-credentials/",
+                {
+                    "current_username": "d8_admin",
+                    "current_password": self.admin_password,
+                    "new_username": "d8_admin_renamed",
+                    "new_password": new_password,
+                    "confirm_new_password": new_password,
+                },
+                format="json",
+            )
+        self.assertEqual(cred_res.status_code, 200)
+        cred_output = self._formatted_events(cred_logs)
+        self.assertIn("route=change-credentials event=auth.credentials_changed status=200", cred_output)
+        for forbidden in ("d8_admin", "d8_admin_renamed", self.admin_password, new_password):
+            self.assertNotIn(forbidden, cred_output)
