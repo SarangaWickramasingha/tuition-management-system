@@ -25,6 +25,7 @@ async function loadMyClasses() {
 }
 
 function MyClasses() {
+  const [view, setView] = useState('week')
   const { data, busy, error, run } = useLoad(loadMyClasses)
   if (!busy && !error && data === null) {
     return <PageHeading title="My classes" description="Your teacher profile is linked. Class access isn’t enabled for this account yet." />
@@ -33,7 +34,7 @@ function MyClasses() {
     <PageHeading title="My classes" description="Your weekly teaching schedule." />
     {error
       ? <ErrorNotice error="Your class schedule is unavailable." onRetry={run} />
-      : <Schedule classes={data ?? []} busy={busy} />}
+      : <Schedule classes={data ?? []} busy={busy} view={view} onViewChange={setView} />}
   </>
 }
 

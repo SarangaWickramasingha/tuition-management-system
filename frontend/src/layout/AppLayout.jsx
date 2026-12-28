@@ -13,8 +13,8 @@ export default function AppLayout({ account, routes, onSignOut, signingOut, chil
   return <div className="app-shell" onKeyDown={event => {
     if (event.key === 'Escape') closeMenu()
   }}>
-    {menuOpen && <button className="drawer-backdrop" tabIndex={-1} aria-hidden="true" onClick={closeMenu} />}
     <header className="topbar">
+      {menuOpen && <button className="drawer-backdrop" tabIndex={-1} aria-hidden="true" onClick={closeMenu} />}
       <Link to={routes[0].path} className="brand" onClick={closeMenu}>Tuition Register</Link>
       <Navigation routes={routes} open={menuOpen} onClose={closeMenu} />
       <div className="account-tools">
@@ -33,6 +33,6 @@ export default function AppLayout({ account, routes, onSignOut, signingOut, chil
         onClick={() => setMenuOpen(open => !open)}
       >☰</button>
     </header>
-    <main className="page-wrap">{children}</main>
+    <main className="page-wrap" inert={menuOpen ? '' : undefined}>{children}</main>
   </div>
 }

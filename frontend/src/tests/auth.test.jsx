@@ -128,6 +128,68 @@ test('only explicit page grants are routable', () => {
   expect(paths.filter(path => allowedPath(null, path))).toEqual([])
 })
 
+test('the open drawer wraps Tab in both directions and releases focus on dismissal', async () => {
+  const user = openApp(vi.fn().mockResolvedValueOnce(Response.json(office)))
+  const trigger = await screen.findByRole('button', { name: 'Open navigation menu' })
+  const nav = screen.getByRole('navigation')
+  const close = within(nav).getByRole('button', { name: 'Close navigation menu' })
+  const links = within(nav).getAllByRole('link')
+  await user.click(trigger)
+  expect(trigger.getAttribute('aria-expanded')).toBe('true')
+  expect(screen.getByRole('main').hasAttribute('inert')).toBe(true)
+  expect(document.activeElement).toBe(close)
+  await user.tab({ shift: true })
+  expect(document.activeElement).toBe(links.at(-1))
+  await user.tab()
+  expect(document.activeElement).toBe(close)
+  await user.tab()
+  expect(document.activeElement).toBe(links[0])
+  await user.keyboard('{Escape}')
+  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.getByRole('main').hasAttribute('inert')).toBe(false)
+  expect(document.activeElement).toBe(trigger)
+  links.at(-1).focus()
+  await user.tab()
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Sign out' }))
+  await user.click(trigger)
+  await user.click(document.querySelector('.drawer-backdrop'))
+  expect(document.activeElement).toBe(trigger)
+  await user.click(trigger)
+  await user.click(close)
+  expect(document.activeElement).toBe(trigger)
+})
+
+test('resizing to desktop closes the drawer and releases the resize listener', async () => {
+  const media = new EventTarget()
+  const remove = vi.spyOn(media, 'removeEventListener')
+  vi.stubGlobal('matchMedia', () => media)
+  const user = openApp(vi.fn().mockResolvedValueOnce(Response.json(office)))
+  const trigger = await screen.findByRole('button', { name: 'Open navigation menu' })
+  await user.click(trigger)
+  act(() => { media.dispatchEvent(Object.assign(new Event('change'), { matches: true })) })
+  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Students' }))
+  expect(remove).toHaveBeenCalledWith('change', expect.any(Function))
+  await user.click(trigger)
+  cleanup()
+  expect(remove).toHaveBeenCalledTimes(2)
+})
+
+test('office staff see the register without loading administrator payout reports', async () => {
+  const fetch = vi.fn(url => {
+    if (url === '/api/auth/me/') return Promise.resolve(Response.json(office))
+    if (url === '/api/classes/') return Promise.resolve(Response.json([]))
+    if (url.startsWith('/api/fees/?')) return Promise.resolve(Response.json({ count: 0, results: [], total_amount: '0.00' }))
+    return Promise.reject(new Error(`Unexpected URL: ${url}`))
+  })
+  openApp(fetch, '/fees')
+  expect(await screen.findByText('Fee register')).toBeTruthy()
+  expect(screen.queryByRole('tab', { name: 'Teacher Payment' })).toBeNull()
+  expect(fetch.mock.calls.map(([url]) => url.split('?')[0]).sort()).toEqual([
+    '/api/auth/me/', '/api/classes/', '/api/fees/',
+  ])
+})
+
 test.each(['/', '/missing'])('teacher landing from %s only loads the assigned schedule', async path => {
   const fixture = { id: 4, teacher: 2, class_name: 'English', grade: 'Grade 8', day_of_week: 'Monday', time: '10:00' }
   const preview = {
@@ -152,6 +214,10 @@ test.each(['/', '/missing'])('teacher landing from %s only loads the assigned sc
   expect(within(nav).getAllByRole('link').map(link => link.pathname)).toEqual(['/classes', '/fees'])
   expect(screen.getByRole('link', { name: 'Tuition Register' }).pathname).toBe('/classes')
   expect(screen.queryByRole('button', { name: 'Add class' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Today' }))
+  expect(screen.getByRole('heading', { name: 'Today’s classes' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Week' }))
+  expect(screen.getByText('English')).toBeTruthy()
   expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/auth/me/', '/api/classes/'])
 
   const menuButton = screen.getByRole('button', { name: 'Open navigation menu' })
@@ -163,6 +229,7 @@ test.each(['/', '/missing'])('teacher landing from %s only loads the assigned sc
   await user.click(menuButton)
   await user.click(within(nav).getByRole('link', { name: 'My payments' }))
   expect(nav.classList.contains('is-open')).toBe(false)
+  expect(document.activeElement).toBe(menuButton)
   expect(screen.getByRole('heading', { name: 'My payments' })).toBeTruthy()
   expect(await screen.findByText('Preview')).toBeTruthy()
   expect(await screen.findByText('No finalized statements for this period yet.')).toBeTruthy()
@@ -174,7 +241,9 @@ test.each(['/', '/missing'])('teacher landing from %s only loads the assigned sc
   expect(urls.slice(0, 2)).toEqual(['/api/auth/me/', '/api/classes/'])
   expect(urls.some(url => url.startsWith('/api/fees/teacher-summary/?'))).toBe(true)
   expect(urls.some(url => url.startsWith('/api/statements/?'))).toBe(true)
-  expect(urls.every(url => url !== '/api/fees/' && !url.startsWith('/api/fees/?'))).toBe(true)
+  expect(urls.map(url => url.split('?')[0]).sort()).toEqual([
+    '/api/auth/me/', '/api/classes/', '/api/fees/teacher-summary/', '/api/statements/',
+  ])
 })
 
 test.each(['/students', '/teachers', '/settings'])('a teacher cannot mount %s by address', async path => {
@@ -398,6 +467,15 @@ test('a successful payment invalidates affected records while keeping unrelated 
   await request('/fees/7/', { method: 'PATCH', body: '{}' })
   for (const key of keys) expect(peek(key)).toBeNull()
   expect(peek('/classes/')).toEqual([1])
+})
+
+test('saving settings expires reports and audit history without evicting the student directory', async () => {
+  const stale = ['/settings/', '/fees/teacher-summary/?month=12&year=2026', '/reports/', '/audit/?action=settings.changed', '/statements/']
+  for (const key of [...stale, '/students/']) await cachedGet(key, async () => [1])
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ commission_percentage: '8.00' })))
+  await api.saveSettings({ commission_percentage: '8.00' }, true)
+  for (const key of stale) expect(peek(key)).toBeNull()
+  expect(peek('/students/')).toEqual([1])
 })
 
 test('older success, failure and completion cannot overwrite a newer load', async () => {

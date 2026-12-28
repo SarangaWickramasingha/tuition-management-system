@@ -1738,7 +1738,8 @@ canvas {
   .topbar {
     position: sticky;
     top: 0;
-    z-index: 60;
+    /* Keep the drawer inside the header layer and below open record dialogs. */
+    z-index: 15;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
@@ -1794,7 +1795,7 @@ canvas {
   .hamburger-button:focus-visible,
   .drawer-close:focus-visible,
   .nav-link:focus-visible {
-    outline: 3px solid var(--lime);
+    outline: 3px solid var(--action-green);
     outline-offset: 2px
   }
 
@@ -1835,12 +1836,14 @@ canvas {
     box-shadow: 18px 0 48px #06191455;
     transform: translateX(-105%);
     visibility: hidden;
-    transition: transform .24s ease,visibility .24s ease
+    transition: transform .24s ease, visibility 0s linear .24s
   }
 
   .topbar nav.is-open {
     transform: translateX(0);
-    visibility: visible
+    /* Make the close button focusable as soon as the drawer opens. */
+    visibility: visible;
+    transition-delay: 0s
   }
 
   .topbar nav .drawer-close {

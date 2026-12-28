@@ -1,5 +1,7 @@
 import os
+import sys
 import tempfile
+from importlib.util import find_spec
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -47,6 +49,28 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
+# The reporting branch supplies this middleware. Run it before any early response.
+if find_spec("tuition.observability") is not None:
+    MIDDLEWARE.insert(0, "tuition.observability.request_id_middleware")
+
+# Only allow the four agreed operational fields into the events stream.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "event": {
+            "format": "request_id={request_id} route={route_name} event={event_code} status={http_status}",
+            "style": "{",
+        },
+    },
+    "handlers": {
+        "events": {"class": "logging.StreamHandler", "formatter": "event"},
+    },
+    "loggers": {
+        "tuition.events": {"handlers": ["events"], "level": "INFO", "propagate": False},
+    },
+}
+
 ROOT_URLCONF = "config.urls"
 TEMPLATES = [{"BACKEND": "django.template.backends.django.DjangoTemplates", "DIRS": [], "APP_DIRS": True,
               "OPTIONS": {"context_processors": ["django.template.context_processors.request", "django.contrib.auth.context_processors.auth", "django.contrib.messages.context_processors.messages"]}}]
@@ -120,8 +144,7 @@ REST_FRAMEWORK = {
     },
 }
 
-# Share throttle counters across Django workers on one host. Set REDIS_URL in
-# multi-instance deployments so attempts are counted across every instance.
+# Deployments share throttle counters through Redis or the on-host file cache.
 redis_url = os.getenv("REDIS_URL", "")
 if redis_url:
     CACHES = {
@@ -129,6 +152,17 @@ if redis_url:
             "BACKEND": "django_redis.cache.RedisCache",
             "LOCATION": redis_url,
             "OPTIONS": {"CLIENT_CLASS": "django_redis.client.DefaultClient"},
+        }
+    }
+elif DEBUG and sys.platform == "win32":
+    # Concurrent requests in the Windows development server can lock throttle
+    # files during replacement. Its single process can share counters in memory.
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "tuition-development",
+            "TIMEOUT": 3600,
+            "OPTIONS": {"MAX_ENTRIES": 10000},
         }
     }
 else:

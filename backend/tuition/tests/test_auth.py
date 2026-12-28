@@ -1,17 +1,47 @@
+import logging
+import os
+import runpy
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Group
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
-from django.test import Client, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
+from django.urls import resolve, reverse
 from rest_framework.test import APITestCase
 
 from tuition.models import Class, Student, Teacher
 from tuition.models.account import TeacherAccount
 from tuition.models.audit import AuditEvent
 from tuition.permissions import access_for, allows
+
+
+def _request_id_fixture(get_response):
+    """Exercise the reporting middleware contract before the shared module lands."""
+    def handle(request):
+        request.request_id = "test-request-id"
+        response = get_response(request)
+        response["X-Request-ID"] = request.request_id
+        return response
+
+    return handle
+
+
+class CacheSettingsTests(SimpleTestCase):
+    def test_windows_development_cache_does_not_override_shared_backends(self):
+        for platform, debug, redis, backend in (
+            ("win32", "true", "", "django.core.cache.backends.locmem.LocMemCache"),
+            ("win32", "false", "", "django.core.cache.backends.filebased.FileBasedCache"),
+            ("linux", "true", "", "django.core.cache.backends.filebased.FileBasedCache"),
+            ("win32", "true", "redis://localhost:6379/0", "django_redis.cache.RedisCache"),
+        ):
+            with self.subTest(platform=platform, debug=debug, redis=bool(redis)), \
+                    patch("sys.platform", platform), patch.dict(os.environ, DJANGO_DEBUG=debug, REDIS_URL=redis):
+                config = runpy.run_path(str(settings.BASE_DIR / "config" / "settings.py"))
+                self.assertEqual(config["CACHES"]["default"]["BACKEND"], backend)
 
 
 class AccessTests(TestCase):
@@ -126,6 +156,33 @@ class SessionTests(TestCase):
         self.assertNotIn("permissions", response.json())
 
     @override_settings(
+        MIDDLEWARE=settings.MIDDLEWARE
+        if "tuition.observability.request_id_middleware" in settings.MIDDLEWARE
+        else [f"{__name__}._request_id_fixture", *settings.MIDDLEWARE]
+    )
+    @patch("tuition.views.auth.observability")
+    def test_rejected_login_event_includes_only_safe_fields(self, logger):
+        # The setup client already loaded its middleware during the CSRF request.
+        self.client = Client(enforce_csrf_checks=True)
+        self.token = self.client.get("/api/auth/csrf/").json()["csrfToken"]
+        response = self.login(password="never-log-this")
+        self.assertEqual(response.status_code, 401)
+        logger.log_event.assert_called_once()
+        request, event, status = logger.log_event.call_args.args
+        self.assertTrue(request.request_id)
+        self.assertEqual(request.request_id, response["X-Request-ID"])
+        record = logging.makeLogRecord({
+            "request_id": request.request_id, "route_name": request.resolver_match.url_name,
+            "event_code": event, "http_status": status,
+            "msg": f"never-log-this {self.token}",
+        })
+        formatter = logging.getLogger("tuition.events").handlers[0].formatter
+        self.assertEqual(
+            formatter.format(record),
+            f"request_id={request.request_id} route=session-login event=auth.login status=401",
+        )
+
+    @override_settings(
         CORS_ALLOWED_ORIGINS=["http://localhost:5173"],
         CSRF_TRUSTED_ORIGINS=["http://localhost:5173"],
     )
@@ -213,6 +270,30 @@ class RouteAccessTests(APITestCase):
         )
         cls.student = Student.objects.create(student_id="T01", full_name="Test Student", grade="Grade 9")
 
+    def test_shared_routes_resolve_and_reverse(self):
+        routes = {
+            "health/": "health-check", "auth/me/": "session-user",
+            "auth/login/": "session-login", "auth/logout/": "session-logout",
+            "auth/csrf/": "csrf-cookie", "auth/change-credentials/": "change-credentials",
+            "teachers/": "teacher-list", "classes/": "class-list",
+            "students/": "student-list", "students/7/fees/": "student-fees",
+            "fees/": "fee-list", "fees/tracker/": "fee-tracker",
+            "fees/record-payment/": "fee-record-payment",
+            "fees/teacher-summary/": "fee-teacher-summary",
+            "audit/": "audit-events", "statements/": "statements",
+            "statements/finalize/": "statement-finalize",
+            "statements/7/adjustments/": "statement-adjustments",
+            "dashboard/": "dashboard", "settings/": "system-settings",
+            "settings/export/": "settings-export", "settings/backup/": "settings-backup",
+        }
+        for suffix, name in routes.items():
+            with self.subTest(name=name):
+                path = "/api/" + suffix
+                match = resolve(path)
+                self.assertEqual(match.url_name, name)
+                self.assertEqual(reverse(name, kwargs=match.kwargs), path)
+        self.assertEqual(self.client.get("/api/health/").json(), {"status": "ok"})
+
     def test_office_can_read_registers_and_dashboard(self):
         self.client.force_authenticate(self.office)
         for path in ("teachers/", "students/", "classes/", "fees/", "fees/tracker/", "dashboard/"):
@@ -235,8 +316,8 @@ class RouteAccessTests(APITestCase):
     def test_teacher_cannot_read_another_class_or_write_records(self):
         self.client.force_authenticate(self.tutor)
         path = f"/api/classes/{self.other_class.pk}/"
-        # A scoped queryset returns 404. The office-only base rejects earlier with 403.
-        self.assertIn(self.client.get(path).status_code, (403, 404))
+        self.assertEqual(self.client.get("/api/classes/").json(), [])
+        self.assertEqual(self.client.get(path).status_code, 404)
         self.assertEqual(self.client.patch(path, {"grade": "Grade 10"}, format="json").status_code, 403)
         self.assertEqual(self.client.delete(path).status_code, 403)
         self.assertTrue(Class.objects.filter(pk=self.other_class.pk, grade="Grade 9").exists())
@@ -258,6 +339,15 @@ class RouteAccessTests(APITestCase):
         self.assertEqual(self.client.get("/api/settings/").status_code, 200)
         self.assertEqual(self.client.get("/api/settings/export/?type=students").status_code, 200)
         self.assertEqual(self.client.get("/api/audit/").status_code, 200)
+
+    def test_successful_delete_audits_the_original_id_once(self):
+        self.client.force_authenticate(self.office)
+        path = f"/api/students/{self.student.pk}/"
+        self.assertEqual(self.client.delete(path).status_code, 204)
+        self.assertEqual(self.client.delete(path).status_code, 404)
+        event = AuditEvent.objects.get()
+        self.assertEqual((event.action, event.actor, event.entity, event.entity_id, event.changes),
+                         ("record.deleted", self.office, "Student", str(self.student.pk), {}))
 
     def test_failed_audit_write_rolls_back_deletion(self):
         self.client.force_authenticate(self.office)

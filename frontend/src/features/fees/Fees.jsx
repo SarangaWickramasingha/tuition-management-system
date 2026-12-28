@@ -15,6 +15,7 @@ const emptyClasses = () => Promise.resolve([])
 
 export default function Fees({ account, notify }) {
   const isOffice = can(account, 'office')
+  const canSwitchReports = isOffice && can(account, 'reports.all')
   const [params, setParams] = useSearchParams()
   const status = params.get('status') || 'All'
   const [classId, setClassId] = useState('All')
@@ -31,7 +32,7 @@ export default function Fees({ account, notify }) {
   const [registerVersion, setRegisterVersion] = useState(0)
   const classes = useLoad(isOffice ? api.classes : emptyClasses)
   const currentMonth = localDate().slice(0, 7)
-  const activeTab = isOffice ? tab : 'teacher'
+  const activeTab = canSwitchReports ? tab : isOffice ? 'student' : 'teacher'
 
   function changeStatus(value) {
     setParams(value === 'All' ? {} : { status: value }, { replace: true })
@@ -70,17 +71,15 @@ export default function Fees({ account, notify }) {
     <PageHeading
       title={isOffice ? 'Fee tracker' : 'My payments'}
       description={isOffice
-        ? 'Manage recorded fees and review teacher payments.'
+        ? 'Manage student fees and track outstanding payments.'
         : 'View your monthly payout previews and finalized statements.'}
       action={isOffice && activeTab === 'student' ? 'Add fee record' : null}
       onAction={() => setAdding(true)}
     />
-    <div className="payment-tabs" role="tablist" aria-label="Payment type">
-      {isOffice && (
-        <button role="tab" aria-selected={activeTab === 'student'} className={activeTab === 'student' ? 'payment-tab active' : 'payment-tab'} onClick={() => setTab('student')}>Student Payment</button>
-      )}
+    {canSwitchReports && <div className="payment-tabs" role="tablist" aria-label="Payment type">
+      <button role="tab" aria-selected={activeTab === 'student'} className={activeTab === 'student' ? 'payment-tab active' : 'payment-tab'} onClick={() => setTab('student')}>Student Payment</button>
       <button role="tab" aria-selected={activeTab === 'teacher'} className={activeTab === 'teacher' ? 'payment-tab active' : 'payment-tab'} onClick={() => setTab('teacher')}>Teacher Payment</button>
-    </div>
+    </div>}
     {isOffice && activeTab === 'student' ? <>
       <div className="filters fee-filters">
         <Field label="Status"><select value={status} onChange={event => changeStatus(event.target.value)}>

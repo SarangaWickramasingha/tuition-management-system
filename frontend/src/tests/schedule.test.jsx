@@ -3,7 +3,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import Dashboard from '../features/dashboard/Dashboard'
-import Schedule, { overlapGroups, sortByStart } from '../features/dashboard/Schedule'
+import Schedule, { overlapGroups, sortByStart, weekDays } from '../features/dashboard/Schedule'
 import { clearResponseCache } from '../api/cache'
 import { colomboDateLabel, colomboWeekday } from '../utils/formatters'
 
@@ -23,7 +23,13 @@ const mondayClasses = [
 ]
 const tuesdayClass = makeClass(6, 'Tuesday', 'Tuesday Class', 'Grade 10', '09:00:00', '10:00:00', 'Alice')
 const todayClasses = mondayClasses.map((item, index) => ({ ...item, id: 10 + index, day_of_week: today }))
-const allClasses = [...mondayClasses, tuesdayClass, ...todayClasses]
+// Keep the two other days distinct even when the suite runs on Monday or Tuesday.
+const [otherDay, singleDay] = weekDays.filter(day => day !== today)
+const allClasses = [
+  ...mondayClasses.map(item => ({ ...item, day_of_week: otherDay })),
+  { ...tuesdayClass, day_of_week: singleDay },
+  ...todayClasses,
+]
 
 const dashboardData = {
   total_students: 2, total_teachers: 3, total_classes: 6,

@@ -41,6 +41,14 @@ class OfficeAccess(BasePermission):
         return allows(request.user, "office")
 
 
+class ClassAccess(BasePermission):
+    """Linked teachers can read the scoped schedule. Office staff manage it."""
+
+    def has_permission(self, request, view):
+        permission = "classes.read" if view.action in {"list", "retrieve"} else "office"
+        return allows(request.user, permission)
+
+
 class SettingsAccess(BasePermission):
     def has_permission(self, request, view):
         return allows(request.user, "settings")
