@@ -9,3 +9,16 @@ export function getAuditHistory({ action = '', actor = '' } = {}) {
   const query = params.toString()
   return freshGet(`/audit/${query ? `?${query}` : ''}`)
 }
+
+const settingsDateTimeFormat = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Colombo',
+  dateStyle: 'medium',
+  timeStyle: 'short',
+})
+
+export function settingsTimestamp(iso) {
+  if (!iso) return 'No update recorded'
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return 'No update recorded'
+  return settingsDateTimeFormat.format(parsed)
+}

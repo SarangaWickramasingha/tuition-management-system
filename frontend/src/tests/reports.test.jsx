@@ -2,6 +2,8 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import TeacherSummary from '../features/fees/TeacherSummary'
+import Settings from '../features/settings/Settings'
+import { settingsTimestamp } from '../features/settings/settingsApi'
 import { clearResponseCache } from '../api/cache'
 
 const adminAccount = {
@@ -441,4 +443,148 @@ test('hides December values immediately while January report is loading', async 
   expect(await screen.findByText('Science B')).toBeTruthy()
   expect(screen.getAllByText('Bob Teacher')).toHaveLength(2)
   expect(screen.getAllByText('LKR 6,000.00')).toHaveLength(3)
+})
+
+const settingsFixture = {
+  institute_name: 'APT Tuition',
+  phone: '0112345678',
+  address: 'Colombo',
+  commission_percentage: '5.00',
+  currency: 'LKR',
+  updated_at: '2026-12-22T05:30:00Z',
+}
+
+test('settingsTimestamp formats UTC timestamps in Asia/Colombo and handles invalid values', () => {
+  const formatted = settingsTimestamp('2026-12-22T05:30:00Z')
+  expect(formatted).toMatch(/22 Dec 2026/)
+  expect(formatted).toMatch(/11:00/)
+  expect(settingsTimestamp('')).toBe('No update recorded')
+  expect(settingsTimestamp(null)).toBe('No update recorded')
+  expect(settingsTimestamp('not-a-date')).toBe('No update recorded')
+})
+
+test('Settings displays updated_at timestamp and open-vs-closed commission explanation', async () => {
+  const fetch = vi.fn(url => {
+    if (url === '/api/settings/') return Promise.resolve(Response.json(settingsFixture))
+    if (url === '/api/audit/') return Promise.resolve(Response.json([]))
+    return Promise.reject(new Error(`Unexpected URL: ${url}`))
+  })
+  vi.stubGlobal('fetch', fetch)
+
+  render(<Settings account={adminAccount} />)
+  expect(await screen.findByText(/apply only to open\/live payout previews/i)).toBeTruthy()
+  expect(screen.getByText(/do not change already finalized\/closed statements/i)).toBeTruthy()
+  const timeEl = screen.getByText(/11:00/)
+  expect(timeEl.tagName).toBe('TIME')
+  expect(timeEl.getAttribute('datetime')).toBe('2026-12-22T05:30:00Z')
+})
+
+test('successful settings save refreshes AuditHistory while failed save does not', async () => {
+  let auditCalls = 0
+  let saveCalls = 0
+  const fetch = vi.fn((url, options) => {
+    if (url === '/api/settings/' && (!options?.method || options.method === 'GET')) {
+      return Promise.resolve(Response.json(settingsFixture))
+    }
+    if (url === '/api/settings/' && options?.method === 'PUT') {
+      saveCalls += 1
+      if (saveCalls === 1) {
+        return Promise.resolve(Response.json({ detail: 'Save failed.' }, { status: 500 }))
+      }
+      return Promise.resolve(Response.json({
+        ...settingsFixture,
+        commission_percentage: '10.00',
+        updated_at: '2026-12-22T06:00:00Z',
+      }))
+    }
+    if (url === '/api/audit/') {
+      auditCalls += 1
+      return Promise.resolve(Response.json([]))
+    }
+    return Promise.reject(new Error(`Unexpected URL: ${url}`))
+  })
+  vi.stubGlobal('fetch', fetch)
+
+  const user = userEvent.setup()
+  render(<Settings account={adminAccount} />)
+  expect(await screen.findByText(/11:00/)).toBeTruthy()
+  await waitFor(() => expect(auditCalls).toBe(1))
+
+  const rateInput = screen.getByLabelText('Default commission (%)')
+  await user.clear(rateInput)
+  await user.type(rateInput, '10.00')
+  await user.click(screen.getByRole('button', { name: 'Save settings' }))
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save settings' }))
+
+  expect((await screen.findAllByText(/Save failed/i)).length).toBeGreaterThan(0)
+  expect(auditCalls).toBe(1)
+
+  await user.click(screen.getByRole('button', { name: 'Save settings' }))
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save settings' }))
+
+  expect((await screen.findAllByText('Settings saved successfully.')).length).toBeGreaterThan(0)
+  expect(await screen.findByText(/11:30/)).toBeTruthy()
+  await waitFor(() => expect(auditCalls).toBe(2))
+})
+
+test('credential update clears form fields and notifies parent with updated username', async () => {
+  const onAccountChange = vi.fn()
+  const fetch = vi.fn((url, options) => {
+    if (url === '/api/settings/') return Promise.resolve(Response.json(settingsFixture))
+    if (url === '/api/audit/') return Promise.resolve(Response.json([]))
+    if (url === '/api/auth/change-credentials/' && options?.method === 'POST') {
+      return Promise.resolve(Response.json({ detail: 'Admin credentials updated.', username: 'new_admin' }))
+    }
+    return Promise.reject(new Error(`Unexpected URL: ${url}`))
+  })
+  vi.stubGlobal('fetch', fetch)
+
+  const user = userEvent.setup()
+  render(<Settings account={adminAccount} onAccountChange={onAccountChange} />)
+  const currentUser = await screen.findByLabelText('Current username')
+  const currentPass = screen.getByLabelText('Current password')
+  const newUser = screen.getByLabelText('New username')
+  const newPass = screen.getByLabelText('New password')
+  const confirmPass = screen.getByLabelText('Confirm new password')
+
+  await user.type(currentUser, 'admin')
+  await user.type(currentPass, 'OldPassword123!')
+  await user.type(newUser, 'new_admin')
+  await user.type(newPass, 'NewPassword456!')
+  await user.type(confirmPass, 'NewPassword456!')
+  await user.click(screen.getByRole('button', { name: 'Update credentials' }))
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Update credentials' }))
+
+  expect(await screen.findByText('Admin credentials updated.')).toBeTruthy()
+  expect(onAccountChange).toHaveBeenCalledWith('new_admin')
+  expect(currentUser.value).toBe('')
+  expect(currentPass.value).toBe('')
+  expect(newUser.value).toBe('')
+  expect(newPass.value).toBe('')
+  expect(confirmPass.value).toBe('')
+})
+
+test('export and SQLite backup errors display safely', async () => {
+  const backupMessage = 'Database backup download is available only when using a file-based SQLite database.'
+  const fetch = vi.fn(url => {
+    if (url === '/api/settings/') return Promise.resolve(Response.json(settingsFixture))
+    if (url === '/api/audit/') return Promise.resolve(Response.json([]))
+    if (url === '/api/settings/export/?type=fees') {
+      return Promise.resolve(Response.json({ type: 'Choose students, classes, or fees.' }, { status: 400 }))
+    }
+    if (url === '/api/settings/backup/') {
+      return Promise.resolve(Response.json({ detail: backupMessage }, { status: 400 }))
+    }
+    return Promise.reject(new Error(`Unexpected URL: ${url}`))
+  })
+  vi.stubGlobal('fetch', fetch)
+
+  const user = userEvent.setup()
+  render(<Settings account={adminAccount} />)
+  await user.click(await screen.findByRole('button', { name: 'Export fee records' }))
+  expect((await screen.findByRole('alert')).textContent).toMatch(/Choose students, classes, or fees/i)
+
+  await user.click(screen.getByRole('button', { name: 'Download database backup' }))
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Download backup' }))
+  expect((await screen.findByRole('alert')).textContent).toBe(backupMessage)
 })

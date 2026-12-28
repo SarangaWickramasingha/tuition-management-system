@@ -78,7 +78,7 @@ function ChangesList({ changes }) {
   )
 }
 
-export default function AuditHistory() {
+export default function AuditHistory({ refreshKey = 0 }) {
   const [selectedAction, setSelectedAction] = useState('')
   const [knownActions, setKnownActions] = useState(BASE_ACTIONS)
   const [events, setEvents] = useState([])
@@ -123,7 +123,7 @@ export default function AuditHistory() {
       })
 
     return () => { active = false }
-  }, [selectedAction, reloadTick])
+  }, [selectedAction, reloadTick, refreshKey])
 
   const retry = () => setReloadTick(value => value + 1)
 

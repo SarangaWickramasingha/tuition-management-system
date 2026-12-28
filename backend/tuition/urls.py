@@ -14,8 +14,10 @@ class ProtectedFeeRecordViewSet(AuditedDestroyMixin, FeeRecordViewSet):
 
 
 def settings_view(view):
-    # Keep each view's staff check alongside the explicit account grant.
-    return view.as_view(permission_classes=[*view.permission_classes, SettingsAccess])
+    classes = list(view.permission_classes)
+    if SettingsAccess not in classes:
+        classes.append(SettingsAccess)
+    return view.as_view(permission_classes=classes)
 
 
 router = DefaultRouter()
