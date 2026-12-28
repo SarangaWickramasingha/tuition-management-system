@@ -2,8 +2,11 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { clearResponseCache } from '../api/cache'
+import { Dialog } from '../components/Dialog'
+import { MobileRecord } from '../components/MobileRecord'
+import FeeHistory from '../features/students/FeeHistory'
 import Students from '../features/students/Students'
-import { buildStudentPatch, studentChanges } from '../features/students/studentApi'
+import { buildStudentPatch, loadStudentHistory, studentChanges } from '../features/students/studentApi'
 import { normalizePageData, usePagedList } from '../hooks/usePagedList'
 
 const classesFixture = [
@@ -367,4 +370,177 @@ test('usePagedList handles explicit fresh reload, cache updates, stale subscript
     }))
   })
   expect(screen.queryByText('Stale Event')).toBeNull()
+})
+
+test('loadStudentHistory validates student IDs before fetching fresh history', async () => {
+  expect(() => loadStudentHistory(0)).toThrow('Choose a student')
+  expect(() => loadStudentHistory('ST07')).toThrow('Choose a student')
+
+  const fetchMock = vi.fn().mockResolvedValueOnce(Response.json([]))
+  vi.stubGlobal('fetch', fetchMock)
+  const result = await loadStudentHistory(7)
+  expect(result).toEqual([])
+  expect(fetchMock.mock.calls[0][0]).toBe('/api/students/7/fees/')
+})
+
+test('opening Fee history shows saved fees from former enrollments and handles retry', async () => {
+  let historyCalls = 0
+  stubStudentsFetch({
+    students: [
+      {
+        ...studentsFixture[0],
+        classes: [],
+        class_names: [],
+      },
+    ],
+    onMutation: async () => Response.json({}),
+    onStudentsGet: async url => {
+      if (url === '/api/students/7/fees/') {
+        historyCalls += 1
+        if (historyCalls === 1) {
+          return Response.json({ detail: 'Temporary server error.' }, { status: 500 })
+        }
+        return Response.json([
+          {
+            id: 41,
+            student: 7,
+            tuition_class: 3,
+            class_name: 'Maths 10',
+            month: 12,
+            year: 2026,
+            amount: '3000.00',
+            status: 'Paid',
+            paid_date: '2026-12-21',
+          },
+        ])
+      }
+      return Response.json(makePagedResponse([{ ...studentsFixture[0], classes: [], class_names: [] }], 1, 20))
+    },
+  })
+  const user = userEvent.setup()
+
+  render(<Students notify={vi.fn()} reload={vi.fn()} />)
+  await screen.findByText('Nethmi Perera')
+  await user.click(screen.getByRole('button', { name: 'Fee history' }))
+
+  const dialog = screen.getByRole('dialog', { name: 'Fee history' })
+  expect(await within(dialog).findByRole('alert')).toBeTruthy()
+  expect(within(dialog).queryByText(/No saved fees/i)).toBeNull()
+
+  await user.click(within(dialog).getByRole('button', { name: 'Retry' }))
+  expect(await within(dialog).findByText('Maths 10')).toBeTruthy()
+  expect(within(dialog).getByText('Former enrollment')).toBeTruthy()
+  expect(within(dialog).getByText('Dec 2026')).toBeTruthy()
+  expect(within(dialog).getByText('LKR 3,000.00')).toBeTruthy()
+  expect(within(dialog).getByText('Paid')).toBeTruthy()
+  expect(within(dialog).getByText('2026-12-21')).toBeTruthy()
+})
+
+test('switching students in FeeHistory discards the earlier pending response', async () => {
+  let resolveFirst
+  let resolveSecond
+  const fetchMock = vi.fn(url => {
+    if (url === '/api/students/7/fees/') {
+      return new Promise(resolve => { resolveFirst = resolve })
+    }
+    if (url === '/api/students/8/fees/') {
+      return new Promise(resolve => { resolveSecond = resolve })
+    }
+    return Promise.resolve(Response.json([]))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const studentA = studentsFixture[0]
+  const studentB = { ...studentsFixture[0], id: 8, student_id: 'ST08', full_name: 'Ayaan Fernando' }
+
+  const { rerender } = render(<FeeHistory student={studentA} onClose={vi.fn()} />)
+  await waitFor(() => expect(resolveFirst).toBeTypeOf('function'))
+
+  rerender(<FeeHistory student={studentB} onClose={vi.fn()} />)
+  await waitFor(() => expect(resolveSecond).toBeTypeOf('function'))
+
+  await act(async () => {
+    resolveSecond(Response.json([
+      {
+        id: 52,
+        student: 8,
+        tuition_class: 4,
+        class_name: 'Science 10',
+        month: 12,
+        year: 2026,
+        amount: '3200.00',
+        status: 'Unpaid',
+        paid_date: null,
+      },
+    ]))
+  })
+  expect(await screen.findByText('Science 10')).toBeTruthy()
+
+  await act(async () => {
+    resolveFirst(Response.json([
+      {
+        id: 41,
+        student: 7,
+        tuition_class: 3,
+        class_name: 'Maths 10',
+        month: 12,
+        year: 2026,
+        amount: '3000.00',
+        status: 'Paid',
+        paid_date: '2026-12-21',
+      },
+    ]))
+  })
+  expect(screen.getByText('Science 10')).toBeTruthy()
+  expect(screen.queryByText('Maths 10')).toBeNull()
+})
+
+test('stacked dialogs close only the topmost dialog on Escape and restore focus to the opener', async () => {
+  stubStudentsFetch()
+  const user = userEvent.setup()
+
+  render(<Students notify={vi.fn()} reload={vi.fn()} />)
+  const editButton = await screen.findByRole('button', { name: 'Edit student' })
+  await user.click(editButton)
+
+  const editDialog = screen.getByRole('dialog', { name: 'Edit student' })
+  await user.click(within(editDialog).getByRole('button', { name: 'Save changes' }))
+  expect(screen.getByRole('dialog', { name: 'Confirm changes' })).toBeTruthy()
+
+  // First Escape closes only Confirm changes.
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog', { name: 'Confirm changes' })).toBeNull()
+  expect(screen.getByRole('dialog', { name: 'Edit student' })).toBeTruthy()
+
+  // Second Escape closes Edit student and returns focus to Edit student button.
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog', { name: 'Edit student' })).toBeNull()
+  expect(document.activeElement).toBe(editButton)
+})
+
+test('busy Dialog ignores Escape and MobileRecord renders label-value pairs', async () => {
+  const onClose = vi.fn()
+  const user = userEvent.setup()
+
+  render(
+    <Dialog title="Busy dialog" onClose={onClose} busy>
+      <MobileRecord
+        title="Nethmi Perera"
+        subtitle="ST07"
+        fields={[
+          ['Grade', 'Grade 10'],
+          { label: 'Amount', value: 'LKR 3,000.00' },
+        ]}
+        action={<button type="button">Open</button>}
+      />
+    </Dialog>,
+  )
+
+  await user.keyboard('{Escape}')
+  expect(onClose).not.toHaveBeenCalled()
+  expect(screen.getByText('Nethmi Perera')).toBeTruthy()
+  expect(screen.getByText('Grade')).toBeTruthy()
+  expect(screen.getByText('Grade 10')).toBeTruthy()
+  expect(screen.getByText('Amount')).toBeTruthy()
+  expect(screen.getByText('LKR 3,000.00')).toBeTruthy()
 })

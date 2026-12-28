@@ -11,7 +11,7 @@ from rest_framework.test import APIClient, APIRequestFactory, APITestCase
 from tuition.models import Class, FeeRecord, Student, Teacher
 from tuition.models.account import TeacherAccount
 from tuition.pagination import list_response
-from tuition.selectors.students import student_queryset
+from tuition.selectors.students import history_for, student_queryset
 from tuition.serializers import FeeRecordSerializer
 
 
@@ -332,3 +332,78 @@ class StudentEnrollmentTests(APITestCase):
         admin_client = APIClient()
         admin_client.force_authenticate(admin_user)
         self.assertEqual(admin_client.get("/api/students/", {"page": 1, "page_size": 20}).status_code, 200)
+
+    def test_fee_history_preserves_former_enrollments_sorted_newest_first_and_blocks_new_charge(self):
+        created = self.create_student(student_id="ST07", classes=[self.g10_maths.pk, self.g10_science.pk])
+        student_pk = created.data["id"]
+
+        older_fee = self.client.post(
+            "/api/fees/",
+            {
+                "student": student_pk,
+                "tuition_class": self.g10_science.pk,
+                "month": 11,
+                "year": 2026,
+                "amount": "3200.00",
+                "status": "Unpaid",
+            },
+            format="json",
+        )
+        self.assertEqual(older_fee.status_code, 201, older_fee.data)
+
+        paid_fee = self.client.post(
+            "/api/fees/",
+            {
+                "student": student_pk,
+                "tuition_class": self.g10_maths.pk,
+                "month": 12,
+                "year": 2026,
+                "amount": "3000.00",
+                "status": "Paid",
+                "paid_date": "2026-12-21",
+            },
+            format="json",
+        )
+        self.assertEqual(paid_fee.status_code, 201, paid_fee.data)
+
+        # Remove all enrollments.
+        unenroll = self.client.patch(f"/api/students/{student_pk}/", {"classes": []}, format="json")
+        self.assertEqual(unenroll.status_code, 200, unenroll.data)
+        self.assertEqual(unenroll.data["classes"], [])
+
+        # History keeps both charges, unpaged, newest billing period first.
+        history = self.client.get(f"/api/students/{student_pk}/fees/")
+        self.assertEqual(history.status_code, 200, history.data)
+        self.assertIsInstance(history.data, list)
+        self.assertEqual([row["id"] for row in history.data], [paid_fee.data["id"], older_fee.data["id"]])
+        self.assertEqual(history.data[0]["student"], student_pk)
+        self.assertEqual(history.data[0]["tuition_class"], self.g10_maths.pk)
+        self.assertEqual(history.data[0]["month"], 12)
+        self.assertEqual(history.data[0]["year"], 2026)
+        self.assertEqual(history.data[0]["amount"], "3000.00")
+        self.assertEqual(history.data[0]["status"], "Paid")
+        self.assertEqual(history.data[0]["paid_date"], "2026-12-21")
+        self.assertEqual(history.data[0]["class_name"], "Maths 10")
+        self.assertEqual(history.data[0]["student_code"], "ST07")
+
+        # Selector stays efficient with select_related (1 query for all rows).
+        student_obj = Student.objects.get(pk=student_pk)
+        with self.assertNumQueries(1):
+            rows = list(history_for(student_obj))
+            labels = [(row.student.student_id, row.tuition_class.class_name) for row in rows]
+        self.assertEqual(labels, [("ST07", "Maths 10"), ("ST07", "Science 10")])
+
+        # Creating a new charge for the former class is blocked.
+        blocked_new_fee = self.client.post(
+            "/api/fees/",
+            {
+                "student": student_pk,
+                "tuition_class": self.g10_maths.pk,
+                "month": 1,
+                "year": 2027,
+                "amount": "3000.00",
+            },
+            format="json",
+        )
+        self.assertEqual(blocked_new_fee.status_code, 400)
+        self.assertIn("tuition_class", blocked_new_fee.data)

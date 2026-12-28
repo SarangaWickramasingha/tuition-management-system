@@ -4,9 +4,9 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from .base import ProtectedRecordViewSet
-from tuition.models import FeeRecord, Student
+from tuition.models import Student
 from tuition.pagination import list_response
-from tuition.selectors.students import student_queryset
+from tuition.selectors.students import history_for, student_queryset
 from tuition.serializers import FeeRecordSerializer, StudentSerializer
 
 
@@ -15,11 +15,13 @@ class StudentViewSet(ProtectedRecordViewSet):
     serializer_class = StudentSerializer
 
     def get_queryset(self):
-        return student_queryset(
-            self.request.user,
-            search=self.request.query_params.get("search", ""),
-            grade=self.request.query_params.get("grade", ""),
-        )
+        if self.action == "list":
+            return student_queryset(
+                self.request.user,
+                search=self.request.query_params.get("search", ""),
+                grade=self.request.query_params.get("grade", ""),
+            )
+        return student_queryset(self.request.user)
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
@@ -48,5 +50,5 @@ class StudentViewSet(ProtectedRecordViewSet):
     @action(detail=True, methods=["get"], url_path="fees")
     def fees(self, request, pk=None):
         student = self.get_object()
-        records = FeeRecord.objects.filter(student=student).select_related("tuition_class")
+        records = history_for(student)
         return Response(FeeRecordSerializer(records, many=True).data)
