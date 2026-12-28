@@ -213,3 +213,70 @@ class ClassScheduleScopeTests(APITestCase):
         self.client.force_authenticate(unassigned)
         self.assertEqual(self.client.get("/api/classes/").status_code, 403)
 
+
+@override_settings(
+    SECURE_SSL_REDIRECT=False,
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class ClassTimeBoundaryReviewTests(APITestCase):
+    def setUp(self):
+        user = get_user_model().objects.create_user(username="office")
+        user.groups.add(Group.objects.get_or_create(name="Office")[0])
+        self.client.force_authenticate(user)
+        self.teacher = Teacher.objects.create(
+            name="Boundary Teacher", email="boundary@example.com", phone="0770000091", subject="Maths",
+        )
+        self.course = Class.objects.create(
+            class_name="Evening Maths", grade="Grade 10", day_of_week="Monday",
+            time="20:30", end_time="21:30", monthly_fee="3000.00", teacher=self.teacher,
+        )
+
+    def test_day_only_query_returns_named_classes_in_time_order_with_null_end(self):
+        Class.objects.create(
+            class_name="Late Science", grade="Grade 11", day_of_week="Monday",
+            time="21:30", end_time="22:30", monthly_fee="3000.00", teacher=self.teacher,
+        )
+        Class.objects.create(
+            class_name="Start Only", grade="Grade 9", day_of_week="Monday",
+            time="15:00", end_time=None, monthly_fee="1500.00", teacher=self.teacher,
+        )
+        Class.objects.create(
+            class_name="Tuesday Maths", grade="Grade 10", day_of_week="Tuesday",
+            time="09:00", end_time="10:00", monthly_fee="2000.00", teacher=self.teacher,
+        )
+
+        response = self.client.get("/api/classes/?day=monday")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["class_name"] for row in response.data], ["Start Only", "Evening Maths", "Late Science"])
+        self.assertEqual([row["time"] for row in response.data], ["15:00:00", "20:30:00", "21:30:00"])
+        self.assertIsNone(response.data[0]["end_time"])
+        self.assertEqual(response.data[1]["end_time"], "21:30:00")
+        self.assertEqual(response.data[2]["end_time"], "22:30:00")
+
+    def test_start_only_edit_checks_the_saved_end_time(self):
+        response = self.client.patch(f"/api/classes/{self.course.pk}/", {"time": "20:45"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["time"], "20:45:00")
+        self.assertEqual(response.data["end_time"], "21:30:00")
+
+        invalid = self.client.patch(f"/api/classes/{self.course.pk}/", {"time": "22:00"}, format="json")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("end_time", invalid.data)
+        self.course.refresh_from_db()
+        self.assertEqual(str(self.course.time), "20:45:00")
+
+    def test_end_only_edit_can_cross_21_00_and_clear_the_end(self):
+        later = self.client.patch(f"/api/classes/{self.course.pk}/", {"end_time": "21:45"}, format="json")
+        self.assertEqual(later.status_code, 200, later.data)
+        self.assertEqual(later.data["end_time"], "21:45:00")
+
+        invalid = self.client.patch(f"/api/classes/{self.course.pk}/", {"end_time": "20:30"}, format="json")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("end_time", invalid.data)
+
+        cleared = self.client.patch(f"/api/classes/{self.course.pk}/", {"end_time": None}, format="json")
+        self.assertEqual(cleared.status_code, 200, cleared.data)
+        self.assertIsNone(cleared.data["end_time"])
+        self.course.refresh_from_db()
+        self.assertIsNone(self.course.end_time)
+
