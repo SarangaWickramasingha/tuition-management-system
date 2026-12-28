@@ -1,1 +1,30 @@
-:root{font-family:'DM Sans',Arial,sans-serif;color:#173f36;background:#f6f7ef;font-synthesis:none;text-rendering:optimizeLegibility;font-optical-sizing:auto;font-weight:400;--green:#123e35;--green-2:#145847;--lime:#d8f39a;--line:#d1ddcf;--muted:#526f69;--surface:#fff}
+:root {
+  font-family: 'Instrument Sans', 'Segoe UI', Arial, sans-serif;
+  color: #173f36;
+  background: #f8f8f8;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  font-optical-sizing: auto;
+  font-weight: 400;
+
+  --green: #123e35;
+  --green-2: #145847;
+  --lime: #d8f39a;
+  --line: #d1ddcf;
+  --muted: #526f69;
+  --surface: #fff;
+
+  --canvas: #f8f8f8;
+  --action-green: #1f6b3a;
+  --mint-balance: #d9f1de;
+  --unpaid-pink: #f7e1df;
+  --font-sans: 'Instrument Sans', 'Segoe UI', Arial, sans-serif;
+  --font-mono: 'DM Mono', Consolas, monospace;
+
+  --header-bg: #fff;
+  --header-ink: #173f36;
+  --header-border: #d5dad5;
+  --active-link-bg: #eaf3eb;
+  --active-link-ink: #1f6b3a;
+  --register-mark: #1f6b3a;
+}

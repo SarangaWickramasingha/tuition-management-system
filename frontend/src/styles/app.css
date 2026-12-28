@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Instrument+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap');
 
 @import './tokens.css';
 
@@ -27,19 +27,36 @@ button {
 
 .topbar {
   min-height: 72px;
-  background: var(--green);
-  color: white;
+  background: var(--header-bg);
+  color: var(--header-ink);
+  border-bottom: 1px solid var(--header-border);
   display: flex;
   align-items: center;
-  padding: 0 clamp(24px, 4vw, 64px);
-  gap: clamp(28px, 7vw, 110px)
+  padding: 0 clamp(24px,4vw,64px);
+  gap: clamp(28px,7vw,110px)
 }
 
 .brand {
-  font: 700 29px 'Playfair Display', Georgia, serif;
-  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font: 700 21px var(--font-sans);
+  letter-spacing: -.04em;
+  color: var(--header-ink);
   text-decoration: none;
   white-space: nowrap
+}
+
+.brand::before {
+  content: "";
+  display: inline-block;
+  width: 18px;
+  height: 24px;
+  flex: none;
+  border: 2px solid var(--register-mark);
+  border-left-width: 6px;
+  border-radius: 2px;
+  background: repeating-linear-gradient(0deg,transparent 0 4px,#95b99c 4px 5px)
 }
 
 .topbar nav {
@@ -52,19 +69,21 @@ button {
   display: flex;
   align-items: center;
   padding: 0 20px;
-  color: #fff;
-  font-weight: 700;
+  color: var(--muted);
+  font-weight: 600;
   text-decoration: none;
-  white-space: nowrap
+  white-space: nowrap;
+  border-radius: 6px
 }
 
 .nav-link:hover {
-  background: #1c5147
+  color: var(--active-link-ink);
+  background: var(--active-link-bg)
 }
 
 .nav-link.active {
-  background: var(--lime);
-  color: #123e35
+  background: var(--active-link-bg);
+  color: var(--active-link-ink)
 }
 
 .group-label {
@@ -722,15 +741,16 @@ td.strong {
 
 .logout-button {
   padding: 10px 13px;
-  border: 1px solid #ffffff60;
+  border: 1px solid var(--header-border);
   border-radius: 8px;
   background: transparent;
-  color: white;
+  color: var(--header-ink);
   font-weight: 700
 }
 
 .logout-button:hover {
-  background: #ffffff18
+  background: var(--active-link-bg);
+  color: var(--active-link-ink)
 }
 
 .auth-loading {
@@ -889,7 +909,8 @@ td.strong {
   border-radius: 13px;
   background: #fff;
   padding: 18px 20px;
-  margin: 0 0 30px
+  margin: 0 0 30px;
+  min-height: 150px
 }
 
 .schedule-heading {
@@ -897,7 +918,8 @@ td.strong {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 14px
+  margin-bottom: 14px;
+  flex-wrap: wrap
 }
 
 .schedule-heading h2 {
@@ -912,10 +934,42 @@ td.strong {
   font-size: 13px
 }
 
-.schedule-heading>span {
+.schedule-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap
+}
+
+.schedule-controls>span {
   color: var(--muted);
-  font-size: 12px;
+  font: 12px var(--font-mono);
   white-space: nowrap
+}
+
+.schedule-switch {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas)
+}
+
+.schedule-switch button {
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600
+}
+
+.schedule-switch button[aria-pressed='true'] {
+  background: var(--active-link-bg);
+  color: var(--active-link-ink)
 }
 
 .schedule-scroll {
@@ -939,100 +993,125 @@ td.strong {
   }
 }
 
-.week-calendar {
+.schedule-today h3,.schedule-day h3 {
+  margin: 0 0 10px;
+  color: var(--green-2);
+  font: 600 13px var(--font-mono);
+  letter-spacing: .03em;
+  text-transform: uppercase
+}
+
+.week-columns {
   display: grid;
-  grid-template-columns: 42px repeat(7, minmax(95px, 1fr));
-  min-width: 760px
+  grid-template-columns: repeat(7,minmax(170px,1fr));
+  gap: 12px;
+  min-width: 1190px
 }
 
-.calendar-corner,
-.calendar-day-heading {
-  height: 30px;
-  border-bottom: 1px solid var(--line)
+.schedule-day {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--canvas)
 }
 
-.calendar-day-heading {
-  text-align: center;
-  color: var(--green);
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  padding: 6px 2px
+.schedule-empty-day {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px
 }
 
-.calendar-time-axis {
-  grid-column: 1;
-  grid-row: 2;
-  display: flex;
-  flex-direction: column;
-  color: #76877f;
-  font-size: 9px;
-  text-align: right;
-  padding-right: 6px
+.schedule-cluster {
+  margin-bottom: 10px
 }
 
-.calendar-time-axis>div {
-  position: relative;
-  top: -5px;
-  flex: none
+.schedule-cluster:last-child {
+  margin-bottom: 0
 }
 
-.calendar-day-column {
-  position: relative;
-  border-left: 1px solid #e5ece2;
-  background: repeating-linear-gradient(to bottom, transparent 0, transparent 37px, #e9eee8 37px, #e9eee8 38px)
+.overlap-label {
+  display: inline-block;
+  margin-bottom: 5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--unpaid-pink);
+  color: #873c37;
+  font: 11px var(--font-mono)
 }
 
-.calendar-hour-line {
-  position: absolute;
-  left: 0;
-  right: 0;
-  border-top: 1px solid #e9eee8;
-  pointer-events: none
+.schedule-cluster-items {
+  display: grid;
+  grid-template-columns: repeat(var(--lanes,1),minmax(0,1fr));
+  gap: 8px
+}
+
+.schedule-lane {
+  grid-column: var(--lane,1);
+  min-width: 0
 }
 
 .calendar-class {
-  position: absolute;
-  left: 3px;
-  right: 3px;
-  z-index: 1;
-  min-height: 22px;
-  overflow: hidden;
-  padding: 2px 4px;
-  border: 1px solid #80aa51;
-  border-radius: 4px;
-  background: #e6f0dd;
+  height: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid #9ec4a7;
+  border-left: 3px solid var(--action-green);
+  border-radius: 6px;
+  background: #fff;
   color: #173f36;
   display: flex;
   flex-direction: column;
-  gap: 1px
+  gap: 3px
+}
+
+.is-overlap .calendar-class {
+  border-color: #d6a6a1;
+  border-left-color: #873c37;
+  background: #fffafa
 }
 
 .calendar-class time {
-  font-size: 9px;
-  font-weight: 700;
+  font: 600 12px var(--font-mono);
+  color: var(--action-green);
   white-space: nowrap
 }
 
 .calendar-class strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 10px;
-  line-height: 1.2
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  line-height: 1.25
 }
 
 .calendar-class small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--muted);
-  font-size: 9px
+  font-size: 12px;
+  overflow-wrap: anywhere
 }
 
-@media(max-width:680px) {
-  .week-calendar {
-    min-width: 760px
+.calendar-class .calendar-teacher {
+  color: #29443e;
+  font-weight: 600
+}
+
+@media(max-width:767px) {
+  .week-columns {
+    display: grid;
+    grid-template-columns: 1fr;
+    min-width: 0;
+    gap: 14px
+  }
+
+  .schedule-cluster-items {
+    grid-template-columns: 1fr
+  }
+
+  .schedule-lane {
+    grid-column: 1
+  }
+
+  .schedule-switch button {
+    min-height: 44px
   }
 }
 
@@ -1704,10 +1783,10 @@ canvas {
     width: 44px;
     height: 44px;
     padding: 0;
-    border: 1px solid #ffffff65;
+    border: 1px solid var(--header-border);
     border-radius: 9px;
     background: transparent;
-    color: #fff;
+    color: var(--header-ink);
     font-size: 23px;
     line-height: 1
   }
@@ -1732,8 +1811,7 @@ canvas {
     animation: drawer-backdrop-in .18s ease-out
   }
 
-  .topbar nav,
-  .topbar nav.is-open {
+  .topbar nav,.topbar nav.is-open {
     position: fixed;
     z-index: 52;
     inset: 0 auto 0 0;
@@ -1744,7 +1822,7 @@ canvas {
     align-self: auto;
     flex-direction: column;
     gap: 4px;
-    width: min(84vw, 320px);
+    width: min(84vw,320px);
     height: 100vh;
     height: 100dvh;
     max-height: 100dvh;
@@ -1753,11 +1831,11 @@ canvas {
     overscroll-behavior: contain;
     padding: 16px 14px calc(20px + env(safe-area-inset-bottom));
     margin: 0;
-    background: var(--green);
+    background: var(--header-bg);
     box-shadow: 18px 0 48px #06191455;
     transform: translateX(-105%);
     visibility: hidden;
-    transition: transform .24s ease, visibility .24s ease
+    transition: transform .24s ease,visibility .24s ease
   }
 
   .topbar nav.is-open {
@@ -1775,7 +1853,7 @@ canvas {
     padding: 0 8px;
     border: 0;
     background: transparent;
-    color: #fff;
+    color: var(--header-ink);
     font-size: 32px;
     line-height: 1
   }
@@ -1788,17 +1866,18 @@ canvas {
     height: auto;
     padding: 12px 14px;
     border-radius: 8px;
-    color: #fff;
+    color: var(--header-ink);
     font-size: 16px
   }
 
   .topbar nav .nav-link:hover {
-    background: #1c5147
+    background: var(--active-link-bg);
+    color: var(--active-link-ink)
   }
 
   .topbar nav .nav-link.active {
-    background: var(--lime);
-    color: var(--green)
+    background: var(--active-link-bg);
+    color: var(--active-link-ink)
   }
 
   .page-wrap {
@@ -2060,6 +2139,7 @@ canvas {
 
 .teacher-initials {
   display: inline-grid;
+  flex: none;
   place-items: center;
   width: 42px;
   height: 42px;
@@ -2076,10 +2156,17 @@ canvas {
   font-weight: 700
 }
 
+.teacher-subject {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right
+}
+
 .teacher-name {
   margin: 0 0 10px;
   font-size: 22px;
-  color: #153f36
+  color: #153f36;
+  overflow-wrap: anywhere
 }
 
 .teacher-meta {
@@ -2098,6 +2185,7 @@ canvas {
 
 .teacher-card-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -2107,8 +2195,10 @@ canvas {
 }
 
 .teacher-count {
+  min-width: 0;
   color: var(--muted);
-  font-size: 13px
+  font-size: 13px;
+  overflow-wrap: anywhere
 }
 
 .class-groups {
@@ -2193,6 +2283,10 @@ canvas {
   .class-row {
     grid-template-columns: 1fr;
     gap: 6px
+  }
+
+  .teacher-subject {
+    text-align: left
   }
 
   .teacher-meta {

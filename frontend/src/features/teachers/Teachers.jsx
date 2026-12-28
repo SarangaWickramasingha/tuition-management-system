@@ -41,9 +41,9 @@ export default function Teachers({ notify, reload }) {
         {rows.map(row => <article className="teacher-card" key={row.id}>
           <div className="teacher-card-top">
             <span className="teacher-initials" aria-hidden="true">{initials(row.name)}</span>
-            <span className="teacher-subject">{row.subject}</span>
+            <span className="teacher-subject" title={row.subject}>{row.subject}</span>
           </div>
-          <h3 className="teacher-name">{row.name}</h3>
+          <h3 className="teacher-name" title={row.name}>{row.name}</h3>
           <p className="teacher-meta"><span className="teacher-meta-label">Email</span><span>{row.email}</span></p>
           <p className="teacher-meta"><span className="teacher-meta-label">Phone</span><span>{row.phone}</span></p>
           <p className="teacher-meta"><span className="teacher-meta-label">Joined</span><span>{row.joined_date}</span></p>

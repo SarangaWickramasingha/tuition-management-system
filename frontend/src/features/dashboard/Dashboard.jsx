@@ -1,18 +1,28 @@
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../../api'
 import { ActionLink, EmptyState, ErrorNotice, PageHeading, StatusBadge, Table } from '../../components/Common'
 import { ConfirmPayment } from '../fees/FeeDialogs'
 import { useLoad } from '../../hooks/useLoad'
-import { amountLabel, billing, money } from '../../utils/formatters'
-import { useState } from 'react'
+import { amountLabel, billing, colomboDateLabel, colomboWeekday, money } from '../../utils/formatters'
 import Schedule from './Schedule'
 
 export default function Dashboard({ notify }) {
   const navigate = useNavigate()
   const { data, error, busy, run } = useLoad(api.dashboard)
-  const classes = useLoad(api.classes)
+  const today = colomboWeekday()
+  const [view, setView] = useState('today')
   const [pendingFee, setPendingFee] = useState(null)
   const ratio = data?.total_fees_count ? Math.round(data.paid_fees_count / data.total_fees_count * 100) : 0
+
+  const scheduleLoader = useMemo(() => {
+    const params = view === 'today' ? `?day=${encodeURIComponent(today)}` : ''
+    const loader = () => api.classes(params)
+    loader.getCachedData = () => api.classes.getCachedData(params)
+    loader.cacheKey = () => api.classes.cacheKey(params)
+    return loader
+  }, [view, today])
+  const schedule = useLoad(scheduleLoader)
 
   function paymentSaved() {
     setPendingFee(null)
@@ -21,7 +31,7 @@ export default function Dashboard({ notify }) {
   }
 
   return <>
-    <PageHeading title="Office overview" description={new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} action="Open fee tracker" onAction={() => navigate('/fees')} />
+    <PageHeading title="Office overview" description={colomboDateLabel()} action="Open fee tracker" onAction={() => navigate('/fees')} />
     {error ? <ErrorNotice error={error} onRetry={run} /> : busy || !data ? <EmptyState>Loading dashboard…</EmptyState> : <>
       <div className="stat-grid">
         {[['Students', data.total_students], ['Teachers', data.total_teachers], ['Classes', data.total_classes], ['Unpaid fees', data.unpaid_fees_count]].map(([label, value]) =>
@@ -38,7 +48,16 @@ export default function Dashboard({ notify }) {
         </div>
       </section>
     </>}
-    {classes.error ? <ErrorNotice error={classes.error} onRetry={classes.run} /> : <Schedule classes={classes.data} busy={classes.busy} />}
+    <Schedule
+      classes={schedule.data}
+      busy={schedule.busy}
+      error={schedule.error}
+      onRetry={schedule.run}
+      view={view}
+      onViewChange={setView}
+      today={today}
+      dateLabel={colomboDateLabel()}
+    />
     {!busy && !error && data && <>
       <div className="section-title fee-total">
         <h2>Unpaid fees ({data.unpaid_fees_count})</h2>
