@@ -1,4 +1,5 @@
 from django.db import models
+from django.db.models.functions import Lower
 
 from .class_model import Class
 
@@ -11,4 +12,14 @@ class Student(models.Model):
     address = models.CharField(max_length=255, blank=True)
     joined_date = models.DateField(auto_now_add=True)
     classes = models.ManyToManyField(Class, related_name="students", blank=True)
-    def __str__(self): return f"{self.student_id} - {self.full_name}"
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                Lower("student_id"),
+                name="unique_student_id_ci",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.student_id} - {self.full_name}"

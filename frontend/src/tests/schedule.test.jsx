@@ -23,10 +23,15 @@ const mondayClasses = [
   makeClass(4, 'Monday', 'Overlap A', 'Grade 10', '17:00:00', '18:30:00', 'Dan'),
   makeClass(5, 'Monday', 'Overlap B', 'Grade 8', '17:30:00', '19:00:00', 'Eve'),
 ]
-const otherDay = weekDays.find(day => day !== 'Monday' && day !== today)
-const otherDayClass = makeClass(6, otherDay, 'Other Day Class', 'Grade 10', '09:00:00', '10:00:00', 'Alice')
+const tuesdayClass = makeClass(6, 'Tuesday', 'Tuesday Class', 'Grade 10', '09:00:00', '10:00:00', 'Alice')
 const todayClasses = mondayClasses.map((item, index) => ({ ...item, id: 10 + index, day_of_week: today }))
-const allClasses = [...mondayClasses, otherDayClass, ...todayClasses]
+// Keep the two other days distinct even when the suite runs on Monday or Tuesday.
+const [otherDay, singleDay] = weekDays.filter(day => day !== today)
+const allClasses = [
+  ...mondayClasses.map(item => ({ ...item, day_of_week: otherDay })),
+  { ...tuesdayClass, day_of_week: singleDay },
+  ...todayClasses,
+]
 
 const dashboardData = {
   total_students: 2, total_teachers: 3, total_classes: 6,
@@ -80,7 +85,7 @@ test('Today shows early, late and start-only classes with teacher and grade but 
 })
 
 test('Week includes all seven days and shows overlapping classes separately', () => {
-  render(<Schedule classes={[...mondayClasses, otherDayClass]} today="Monday" view="week" />)
+  render(<Schedule classes={[...mondayClasses, tuesdayClass]} today="Monday" view="week" />)
   const section = screen.getByRole('region', { name: 'Class schedule' })
   expect(within(section).getByRole('heading', { name: 'Sunday' })).toBeTruthy()
   expect(within(section).getByText('Overlap A')).toBeTruthy()
@@ -88,7 +93,7 @@ test('Week includes all seven days and shows overlapping classes separately', ()
   expect(within(section).getByText('17:00–18:30')).toBeTruthy()
   expect(within(section).getByText('17:30–19:00')).toBeTruthy()
   expect(within(section).getByText('Overlapping classes')).toBeTruthy()
-  expect(within(section).getByText('Other Day Class')).toBeTruthy()
+  expect(within(section).getByText('Tuesday Class')).toBeTruthy()
 })
 
 test('Schedule failure offers Retry without claiming an empty timetable', async () => {
@@ -188,8 +193,8 @@ test('an early lesson and its teacher are visible text, with keyboard order and 
   await user.keyboard('{Enter}')
   expect(onViewChange).toHaveBeenCalledWith('week')
 
-  const css = readFileSync(resolve(process.cwd(), 'src/styles/app.css'), 'utf8')
-  expect(css).toMatch(/@media\(max-width:767px\)\{\.week-columns\{display:grid;grid-template-columns:1fr;min-width:0/)
+  const css = readFileSync(resolve(process.cwd(), 'src/styles/app.css'), 'utf8').replace(/\s+/g, ' ')
+  expect(css).toMatch(/@media\(max-width:767px\) \{ \.week-columns \{ display: grid; grid-template-columns: 1fr; min-width: 0/)
   expect(css).toContain('@media(max-width:380px)')
   expect(css).toContain('@media(prefers-reduced-motion:reduce)')
 })

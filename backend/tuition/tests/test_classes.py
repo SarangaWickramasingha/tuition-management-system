@@ -214,6 +214,7 @@ class ClassScheduleScopeTests(APITestCase):
         self.assertEqual(self.client.get("/api/classes/").status_code, 403)
 
 
+
 @override_settings(
     SECURE_SSL_REDIRECT=False,
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
@@ -320,4 +321,3 @@ class ClassScheduleQueryReviewTests(APITestCase):
         for row in day.data:
             self.assertEqual(row["day_of_week"], "Monday")
             self.assertIn(row["teacher_name"], {teacher.name for teacher in self.teachers})
-
