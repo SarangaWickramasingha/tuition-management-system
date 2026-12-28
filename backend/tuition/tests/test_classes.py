@@ -321,3 +321,24 @@ class ClassScheduleQueryReviewTests(APITestCase):
         for row in day.data:
             self.assertEqual(row["day_of_week"], "Monday")
             self.assertIn(row["teacher_name"], {teacher.name for teacher in self.teachers})
+
+    def test_class_directory_opt_in_pagination_and_validation(self):
+        first = self.client.get("/api/classes/?page=1&page_size=5")
+        last = self.client.get("/api/classes/?page=3&page_size=5")
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(last.status_code, 200)
+        self.assertEqual(first.data["count"], 12)
+        self.assertEqual(len(first.data["results"]), 5)
+        self.assertEqual(len(last.data["results"]), 2)
+        self.assertIsNotNone(first.data["next"])
+        self.assertIsNone(last.data["next"])
+        self.assertEqual({row["class_name"] for row in first.data["results"]} | {row["class_name"] for row in last.data["results"]} |
+                         {row["class_name"] for row in self.client.get("/api/classes/?page=2&page_size=5").data["results"]},
+                         {row["class_name"] for row in self.client.get("/api/classes/").data})
+
+        bad_page = self.client.get("/api/classes/?page=0")
+        self.assertEqual(bad_page.status_code, 400)
+        self.assertIn("page", bad_page.data)
+        bad_size = self.client.get("/api/classes/?page_size=101")
+        self.assertEqual(bad_size.status_code, 400)
+        self.assertIn("page_size", bad_size.data)

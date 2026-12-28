@@ -7,6 +7,8 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.test import APITestCase
 
 from tuition.models import Class, Teacher
+from tuition.models.account import TeacherAccount
+from tuition.models.audit import AuditEvent
 from tuition.views.class_views import ClassViewSet
 
 
@@ -98,3 +100,102 @@ class TeacherDataReviewTests(APITestCase):
         invalid = self.client.post("/api/teachers/", self.payload(email="bad@example.com", phone="12345"), format="json")
         self.assertEqual(invalid.status_code, 400)
         self.assertIn("phone", invalid.data)
+
+
+@override_settings(
+    SECURE_SSL_REDIRECT=False,
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class TeacherReassignmentAndPagingTests(APITestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username="office")
+        self.user.groups.add(Group.objects.get_or_create(name="Office")[0])
+        self.client.force_authenticate(self.user)
+        self.source = Teacher.objects.create(
+            name="Source Teacher", email="source@example.com", phone="0770000101", subject="Maths",
+        )
+        self.target = Teacher.objects.create(
+            name="Target Teacher", email="target@example.com", phone="0770000102", subject="Science",
+        )
+        self.first = Class.objects.create(
+            class_name="Morning Maths", grade="Grade 10", day_of_week="Monday",
+            time="08:00", end_time="09:00", monthly_fee="3000.00", teacher=self.source,
+        )
+        self.second = Class.objects.create(
+            class_name="Evening Maths", grade="Grade 11", day_of_week="Monday",
+            time="16:00", end_time="17:00", monthly_fee="3000.00", teacher=self.source,
+        )
+
+    def test_opt_in_pagination_preserves_assigned_counts_across_pages(self):
+        for index in range(20):
+            Teacher.objects.create(
+                name=f"Extra Teacher {index:02d}", email=f"extra{index}@example.com",
+                phone=f"07700002{index:02d}", subject="Physics",
+            )
+
+        first = self.client.get("/api/teachers/?page=1&page_size=20")
+        second = self.client.get("/api/teachers/?page=2&page_size=20")
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.data["count"], 22)
+        self.assertEqual(len(first.data["results"]), 20)
+        self.assertEqual(len(second.data["results"]), 2)
+        self.assertIsNotNone(first.data["next"])
+        self.assertIsNone(second.data["next"])
+
+        rows = list(first.data["results"]) + list(second.data["results"])
+        source_row = next(row for row in rows if row["id"] == self.source.pk)
+        self.assertEqual(source_row["class_count"], 2)
+        self.assertEqual(next(row for row in rows if row["id"] == self.target.pk)["class_count"], 0)
+
+    def test_protected_delete_is_resolved_by_audited_reassignment(self):
+        blocked = self.client.delete(f"/api/teachers/{self.source.pk}/")
+        self.assertEqual(blocked.status_code, 409)
+
+        response = self.client.post(
+            f"/api/teachers/{self.source.pk}/reassign-classes/", {"teacher": self.target.pk}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data, {"reassigned": 2, "teacher": self.target.pk, "teacher_name": self.target.name})
+        self.first.refresh_from_db()
+        self.second.refresh_from_db()
+        self.assertEqual(self.first.teacher_id, self.target.pk)
+        self.assertEqual(self.second.teacher_id, self.target.pk)
+        self.assertEqual(
+            AuditEvent.objects.filter(action="classes.reassigned", entity="Class").count(), 2,
+        )
+        self.assertEqual(
+            set(AuditEvent.objects.filter(action="classes.reassigned").values_list("changes__teacher_id", flat=True)),
+            {self.target.pk},
+        )
+
+        deleted = self.client.delete(f"/api/teachers/{self.source.pk}/")
+        self.assertEqual(deleted.status_code, 204)
+        self.assertTrue(AuditEvent.objects.filter(action="record.deleted", entity="Teacher", entity_id=str(self.source.pk)).exists())
+
+    def test_reassignment_rejects_invalid_targets_and_denies_teacher_account(self):
+        same = self.client.post(
+            f"/api/teachers/{self.source.pk}/reassign-classes/", {"teacher": self.source.pk}, format="json",
+        )
+        self.assertEqual(same.status_code, 400)
+        self.assertIn("teacher", same.data)
+
+        missing = self.client.post(
+            f"/api/teachers/{self.source.pk}/reassign-classes/", {}, format="json",
+        )
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("teacher", missing.data)
+
+        unknown = self.client.post(
+            f"/api/teachers/{self.source.pk}/reassign-classes/", {"teacher": 999999}, format="json",
+        )
+        self.assertEqual(unknown.status_code, 400)
+        self.assertIn("teacher", unknown.data)
+
+        linked_user = get_user_model().objects.create_user(username="tutor")
+        TeacherAccount.objects.create(user=linked_user, teacher=self.source)
+        self.client.force_authenticate(linked_user)
+        denied = self.client.post(
+            f"/api/teachers/{self.source.pk}/reassign-classes/", {"teacher": self.target.pk}, format="json",
+        )
+        self.assertEqual(denied.status_code, 403)
