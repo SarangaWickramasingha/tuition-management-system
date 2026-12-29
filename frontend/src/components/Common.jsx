@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { ConfirmDialog, Dialog } from './Dialog'
 
 export function PageHeading({ title, description, action, onAction, children }) {
   return <>
@@ -10,8 +10,13 @@ export function PageHeading({ title, description, action, onAction, children }) 
   </>
 }
 
-export function SectionTitle({ title, count }) {
-  return <div className="section-title"><h2>{title}</h2>{count !== undefined && <span>{count} {count === 1 ? 'record' : 'records'}</span>}</div>
+export function SectionTitle({ title, count, headingRef }) {
+  return (
+    <div className="section-title">
+      <h2 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{title}</h2>
+      {count !== undefined && <span>{count} {count === 1 ? 'record' : 'records'}</span>}
+    </div>
+  )
 }
 
 export function ErrorNotice({ error, onRetry }) {
@@ -27,7 +32,7 @@ export function Table({ headers, children }) {
 }
 
 export function ActionLink({ children, onClick }) {
-  return <button className="text-action" onClick={onClick}>{children}</button>
+  return <button type="button" className="text-action" onClick={onClick}>{children}</button>
 }
 
 export function Field({ label, children, className = '' }) {
@@ -38,26 +43,43 @@ export function StatusBadge({ status }) {
   return <span className={`badge ${status === 'Paid' ? 'paid' : 'unpaid'}`}>{status}</span>
 }
 
-export function Modal({ title, onClose, children, wide = false }) {
-  useEffect(() => {
-    const handleKeyDown = event => event.key === 'Escape' && onClose()
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
-
-  return <div className="modal-backdrop" onMouseDown={event => event.target === event.currentTarget && onClose()}>
-    <section className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
-      <div className="modal-title"><h2>{title}</h2><button className="close-button" onClick={onClose} aria-label="Close">×</button></div>
+export function Modal({ title, onClose, children, wide = false, busy = false, fallbackFocus, ariaLabel }) {
+  return (
+    <Dialog
+      title={title}
+      onClose={onClose}
+      wide={wide}
+      busy={busy}
+      fallbackFocus={fallbackFocus}
+      ariaLabel={ariaLabel}
+    >
       {children}
-    </section>
-  </div>
+    </Dialog>
+  )
 }
 
-export function ConfirmModal({ title = 'Please confirm', message, confirmLabel = 'Confirm', danger = false, busy = false, onConfirm, onCancel }) {
-  return <Modal title={title} onClose={() => !busy && onCancel()}>
-    <div className="confirm-content"><p>{message}</p><div className="form-actions">
-      <button type="button" className="secondary-button" onClick={onCancel} disabled={busy}>Cancel</button>
-      <button type="button" className={danger ? 'danger-button' : 'primary-button'} onClick={onConfirm} disabled={busy}>{busy ? 'Please wait…' : confirmLabel}</button>
-    </div></div>
-  </Modal>
+export function ConfirmModal({
+  title = 'Please confirm',
+  message,
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  danger = false,
+  busy = false,
+  fallbackFocus,
+  onConfirm,
+  onCancel,
+}) {
+  return (
+    <ConfirmDialog
+      title={title}
+      message={message}
+      confirmLabel={confirmLabel}
+      cancelLabel={cancelLabel}
+      danger={danger}
+      busy={busy}
+      fallbackFocus={fallbackFocus}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    />
+  )
 }

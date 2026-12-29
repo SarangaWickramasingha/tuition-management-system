@@ -2,8 +2,9 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { clearResponseCache } from '../api/cache'
-import { Dialog } from '../components/Dialog'
+import { Dialog, isTopDialog, registerDialog } from '../components/Dialog'
 import { MobileRecord } from '../components/MobileRecord'
+import { RecordForm } from '../components/RecordForm'
 import FeeHistory from '../features/students/FeeHistory'
 import Students from '../features/students/Students'
 import { buildStudentPatch, loadStudentHistory, studentChanges } from '../features/students/studentApi'
@@ -543,4 +544,140 @@ test('busy Dialog ignores Escape and MobileRecord renders label-value pairs', as
   expect(screen.getByText('Grade 10')).toBeTruthy()
   expect(screen.getByText('Amount')).toBeTruthy()
   expect(screen.getByText('LKR 3,000.00')).toBeTruthy()
+})
+
+test('RecordForm uses named edit confirmations and forwards to shared topmost Escape stack', async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined)
+  const onClose = vi.fn()
+  const user = userEvent.setup()
+
+  render(
+    <RecordForm
+      title="Edit teacher"
+      initial={{ id: 2, name: 'Ishara Perera' }}
+      fields={[{ name: 'name', label: 'Full name', required: true }]}
+      onSave={onSave}
+      onClose={onClose}
+    />,
+  )
+
+  const formDialog = screen.getByRole('dialog', { name: 'Edit teacher' })
+  await user.click(within(formDialog).getByRole('button', { name: 'Save changes' }))
+
+  const confirmDialog = screen.getByRole('dialog', { name: 'Confirm changes' })
+  expect(within(confirmDialog).getByText('Are you sure you want to save changes to Ishara Perera?')).toBeTruthy()
+  expect(isTopDialog(confirmDialog)).toBe(true)
+  expect(isTopDialog(formDialog)).toBe(false)
+
+  // First Escape closes only the confirmation dialog.
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog', { name: 'Confirm changes' })).toBeNull()
+  expect(screen.getByRole('dialog', { name: 'Edit teacher' })).toBeTruthy()
+  expect(onClose).not.toHaveBeenCalled()
+
+  // Second Escape closes the parent RecordForm dialog.
+  await user.keyboard('{Escape}')
+  expect(onClose).toHaveBeenCalledTimes(1)
+})
+
+test('deleting a student moves focus to Student directory heading and preserves active filters', async () => {
+  let deleted = false
+  stubStudentsFetch({
+    onStudentsGet: async url => {
+      const parsed = new URL(url, 'http://localhost')
+      const grade = parsed.searchParams.get('grade') || ''
+      const rows = deleted ? [] : studentsFixture.filter(s => !grade || s.grade === grade)
+      return Response.json(makePagedResponse(rows, 1, 20))
+    },
+    onMutation: async (url, options) => {
+      if (options.method === 'DELETE' && url === '/api/students/7/') {
+        deleted = true
+        return new Response(null, { status: 204 })
+      }
+      return Response.json({})
+    },
+  })
+  const user = userEvent.setup()
+
+  render(<Students notify={vi.fn()} reload={vi.fn()} />)
+  await screen.findByText('Nethmi Perera')
+  await user.selectOptions(screen.getByLabelText('Grade'), 'Grade 10')
+  await screen.findByText('Nethmi Perera')
+
+  await user.click(screen.getByRole('button', { name: 'Edit student' }))
+  const editDialog = screen.getByRole('dialog', { name: 'Edit student' })
+  await user.click(within(editDialog).getByRole('button', { name: 'Delete' }))
+  const confirmDialog = screen.getByRole('dialog', { name: 'Confirm deletion' })
+  expect(within(confirmDialog).getByText(/delete Nethmi Perera/i)).toBeTruthy()
+  await user.click(within(confirmDialog).getByRole('button', { name: 'Delete record' }))
+
+  expect(await screen.findByText('No students match these filters.')).toBeTruthy()
+  expect(screen.getByLabelText('Grade').value).toBe('Grade 10')
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Student directory' }))
+})
+
+test('protected 409 deletion keeps Edit student open with Django explanation', async () => {
+  stubStudentsFetch({
+    onMutation: async () => Response.json(
+      { detail: 'This student has saved fee records. Keep the student to preserve their payment history.' },
+      { status: 409 },
+    ),
+  })
+  const user = userEvent.setup()
+
+  render(<Students notify={vi.fn()} reload={vi.fn()} />)
+  await user.click(await screen.findByRole('button', { name: 'Edit student' }))
+
+  const editDialog = screen.getByRole('dialog', { name: 'Edit student' })
+  await user.click(within(editDialog).getByRole('button', { name: 'Delete' }))
+  const confirmDialog = screen.getByRole('dialog', { name: 'Confirm deletion' })
+  await user.click(within(confirmDialog).getByRole('button', { name: 'Delete record' }))
+
+  expect(await within(editDialog).findByText(/saved fee records/i)).toBeTruthy()
+  expect(screen.getByRole('dialog', { name: 'Edit student' })).toBeTruthy()
+})
+
+test('phone width (375px) renders labeled MobileRecord student cards instead of a wide table', async () => {
+  vi.stubGlobal('matchMedia', vi.fn().mockImplementation(query => ({
+    matches: query === '(max-width: 767px)',
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  })))
+  stubStudentsFetch()
+
+  render(<Students notify={vi.fn()} reload={vi.fn()} />)
+  expect(await screen.findByText('Nethmi Perera')).toBeTruthy()
+  expect(screen.queryByRole('table')).toBeNull()
+  expect(screen.getByText('ST07')).toBeTruthy()
+  expect(screen.getByText('Guardian phone')).toBeTruthy()
+  expect(screen.getByText('0770000002')).toBeTruthy()
+  expect(screen.getByText('Registration date')).toBeTruthy()
+  expect(screen.getByText('2026-12-21')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Edit student' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Fee history' })).toBeTruthy()
+})
+
+test('registerDialog restores focus to fallback element when opener is removed from DOM', () => {
+  const fallback = document.createElement('h2')
+  fallback.tabIndex = -1
+  const opener = document.createElement('button')
+  const panel = document.createElement('section')
+  const inside = document.createElement('button')
+  panel.appendChild(inside)
+  document.body.append(fallback, opener, panel)
+
+  opener.focus()
+  const unregister = registerDialog(panel, { current: fallback })
+  expect(document.activeElement).toBe(inside)
+  expect(isTopDialog(panel)).toBe(true)
+
+  // Simulate row removal before dialog closes (e.g., paid fee or deleted student).
+  opener.remove()
+  unregister()
+  expect(document.activeElement).toBe(fallback)
+  expect(isTopDialog(panel)).toBe(false)
+
+  fallback.remove()
+  panel.remove()
 })
