@@ -1,6 +1,8 @@
 import { defineConfig } from '@playwright/test'
+import { randomBytes } from 'node:crypto'
 
-const isolated = process.env.E2E_ISOLATED === '1'
+const isolated = process.env.E2E_ISOLATED === '1' || !process.env.E2E_BASE_URL
+if (isolated) process.env.E2E_OFFICE_PASSWORD ??= randomBytes(24).toString('hex')
 
 export default defineConfig({
   testDir: './e2e',
@@ -10,7 +12,7 @@ export default defineConfig({
   use: { baseURL: isolated ? 'http://127.0.0.1:5174' : process.env.E2E_BASE_URL },
   webServer: isolated ? [
     {
-      command: 'python ../backend/manage.py runserver 127.0.0.1:8011 --noreload',
+      command: 'python e2e/serve.py',
       url: 'http://127.0.0.1:8011/api/health/',
       reuseExistingServer: false,
     },

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../../api'
 import { ActionLink, EmptyState, ErrorNotice, PageHeading, StatusBadge, Table } from '../../components/Common'
@@ -13,6 +13,8 @@ export default function Dashboard({ notify }) {
   const today = colomboWeekday()
   const [view, setView] = useState('today')
   const [pendingFee, setPendingFee] = useState(null)
+  const unpaidHeading = useRef(null)
+  const focusAfterPayment = useRef(false)
   const ratio = data?.total_fees_count ? Math.round(data.paid_fees_count / data.total_fees_count * 100) : 0
 
   const scheduleLoader = useMemo(() => {
@@ -24,7 +26,15 @@ export default function Dashboard({ notify }) {
   }, [view, today])
   const schedule = useLoad(scheduleLoader)
 
+  useEffect(() => {
+    if (focusAfterPayment.current && !busy && !pendingFee) {
+      focusAfterPayment.current = false
+      unpaidHeading.current?.focus()
+    }
+  }, [busy, pendingFee])
+
   function paymentSaved() {
+    focusAfterPayment.current = true
     setPendingFee(null)
     notify('Payment recorded')
     run()
@@ -60,7 +70,7 @@ export default function Dashboard({ notify }) {
     />
     {!busy && !error && data && <>
       <div className="section-title fee-total">
-        <h2>Unpaid fees ({data.unpaid_fees_count})</h2>
+        <h2 ref={unpaidHeading} tabIndex={-1}>Unpaid fees ({data.unpaid_fees_count})</h2>
         <ActionLink onClick={() => navigate('/fees?status=Unpaid')}>Review unpaid fees</ActionLink>
       </div>
       {data.unpaid_fees.length

@@ -1,10 +1,11 @@
+from datetime import date
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.test import override_settings
-from unittest.mock import patch
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from tuition.models import Class, FeeRecord, Student, Teacher
 from tuition.models.audit import AuditEvent
@@ -83,6 +84,39 @@ class ChargeCreationTests(APITestCase):
         fee = FeeRecord.objects.get(pk=fee_id)
         self.assertEqual(fee.status, FeeRecord.Status.UNPAID)
         self.assertIsNone(fee.paid_date)
+        self.assertFalse(AuditEvent.objects.filter(action="fee.paid").exists())
+
+    def test_legacy_settlement_and_patch_share_one_payment_across_reports(self):
+        created = self.client.post("/api/fees/", self.payload, format="json")
+        self.assertEqual(created.status_code, 201)
+        fee_id = created.data["id"]
+        with patch("tuition.views.fee_views.timezone.localdate", return_value=date(2026, 12, 21)):
+            legacy = self.client.post("/api/fees/record-payment/", self.payload, format="json")
+        self.assertEqual(legacy.status_code, 200)
+        self.assertEqual(legacy.data["id"], fee_id)
+        payment = {"status": "Paid", "paid_date": "2026-12-21"}
+        retry = self.client.patch(f"/api/fees/{fee_id}/", payment, format="json")
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.data["amount"], self.payload["amount"])
+        self.assertEqual(AuditEvent.objects.filter(action="fee.paid").count(), 1)
+
+        register = self.client.get("/api/fees/?page=1&status=Paid").data
+        self.assertEqual(register["count"], 1)
+        self.assertEqual(register["total_amount"], self.payload["amount"])
+        dashboard = self.client.get("/api/dashboard/").data
+        self.assertEqual(dashboard["paid_fees_count"], 1)
+        self.assertEqual(dashboard["unpaid_fees_count"], 0)
+        self.assertEqual(dashboard["paid_amount"], Decimal(self.payload["amount"]))
+
+        report_url = "/api/fees/teacher-summary/?month=12&year=2026"
+        self.assertEqual(self.client.get(report_url).status_code, 403)
+        admin = get_user_model().objects.create_user("report_admin", is_staff=True)
+        admin.groups.add(Group.objects.get_or_create(name="Administrators")[0])
+        reports = APIClient()
+        reports.force_authenticate(admin)
+        summary = reports.get(report_url)
+        self.assertEqual(summary.status_code, 200)
+        self.assertEqual(summary.data["totals"]["total_collected"], dashboard["paid_amount"])
 
 
 @override_settings(

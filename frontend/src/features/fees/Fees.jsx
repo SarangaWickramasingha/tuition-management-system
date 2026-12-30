@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../../api'
 import { ActionLink, EmptyState, ErrorNotice, Field, Modal, PageHeading, StatusBadge, Table } from '../../components/Common'
@@ -26,6 +26,8 @@ export default function Fees({ account, notify }) {
   const [adding, setAdding] = useState(false)
   const [detail, setDetail] = useState(null)
   const [confirmPayment, setConfirmPayment] = useState(null)
+  const statusFilter = useRef(null)
+  const paymentSaved = useRef(false)
   const [detailError, setDetailError] = useState('')
   const [detailBusy, setDetailBusy] = useState(false)
   const filters = feeFilters(status, classId, fromPeriod, toPeriod)
@@ -33,6 +35,14 @@ export default function Fees({ account, notify }) {
   const classes = useLoad(isOffice ? api.classes : emptyClasses)
   const currentMonth = localDate().slice(0, 7)
   const activeTab = canSwitchReports ? tab : isOffice ? 'student' : 'teacher'
+
+  useEffect(() => {
+    // The paid row can disappear on refresh. Cancel still returns to Mark paid.
+    if (!confirmPayment && paymentSaved.current) {
+      paymentSaved.current = false
+      statusFilter.current?.focus()
+    }
+  }, [confirmPayment])
 
   function changeStatus(value) {
     setParams(value === 'All' ? {} : { status: value }, { replace: true })
@@ -46,6 +56,7 @@ export default function Fees({ account, notify }) {
   }
 
   function saved(message) {
+    paymentSaved.current = Boolean(confirmPayment)
     setAdding(false)
     setConfirmPayment(null)
     notify(message)
@@ -82,7 +93,7 @@ export default function Fees({ account, notify }) {
     </div>}
     {isOffice && activeTab === 'student' ? <>
       <div className="filters fee-filters">
-        <Field label="Status"><select value={status} onChange={event => changeStatus(event.target.value)}>
+        <Field label="Status"><select ref={statusFilter} value={status} onChange={event => changeStatus(event.target.value)}>
           <option>All</option><option>Paid</option><option>Unpaid</option>
         </select></Field>
         <Field label="Class"><select value={classId} onChange={event => setClassId(event.target.value)}>
