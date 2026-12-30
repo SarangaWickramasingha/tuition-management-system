@@ -120,7 +120,7 @@ export function ConfirmPayment({ fee, onSaved, onClose }) {
       <p><span>Amount</span><strong>{money(fee.amount)}</strong></p>
     </div>
     <Field label="Payment date">
-      <input autoFocus type="date" required value={date} onChange={e => setDate(e.target.value)} />
+      <input type="date" required value={date} onChange={e => setDate(e.target.value)} />
     </Field>
     {winningDate && <p className="form-error" role="status">Saved payment date: {winningDate}</p>}
   </FeeDialog>
