@@ -161,12 +161,11 @@ class TeacherReassignmentAndPagingTests(APITestCase):
         self.second.refresh_from_db()
         self.assertEqual(self.first.teacher_id, self.target.pk)
         self.assertEqual(self.second.teacher_id, self.target.pk)
-        self.assertEqual(
-            AuditEvent.objects.filter(action="classes.reassigned", entity="Class").count(), 2,
-        )
-        self.assertEqual(
-            set(AuditEvent.objects.filter(action="classes.reassigned").values_list("changes__teacher_id", flat=True)),
-            {self.target.pk},
+        # Audit values are strings. Read the full JSON so SQLite cannot coerce a numeric ID.
+        events = AuditEvent.objects.filter(action="classes.reassigned", entity="Class")
+        self.assertCountEqual(
+            [(event.entity_id, event.changes["teacher_id"]) for event in events],
+            [(str(course.pk), str(self.target.pk)) for course in (self.first, self.second)],
         )
 
         deleted = self.client.delete(f"/api/teachers/{self.source.pk}/")
