@@ -1,3 +1,4 @@
+from tuition.pagination import list_response
 from tuition.permissions import ClassAccess
 from tuition.selectors.classes import scoped_classes
 from tuition.serializers import ClassSerializer
@@ -17,3 +18,6 @@ class ClassViewSet(ProtectedRecordViewSet):
             grade=self.request.query_params.get("grade"),
             day=self.request.query_params.get("day"),
         )
+
+    def list(self, request, *args, **kwargs):
+        return list_response(self, self.filter_queryset(self.get_queryset()))

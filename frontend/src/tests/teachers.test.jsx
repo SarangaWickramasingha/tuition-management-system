@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { RecordForm } from '../components/RecordForm'
 import Teachers from '../features/teachers/Teachers'
@@ -52,4 +54,72 @@ test('duplicate email errors from the server map to the email field', async () =
 
   expect(await screen.findByText('A teacher with this email address already exists.')).toBeTruthy()
   expect(screen.getByRole('textbox', { name: /Email/ }).getAttribute('aria-invalid')).toBe('true')
+})
+
+test('teacher directory pages with accurate counts and offers reassignment on 409', async () => {
+  const user = userEvent.setup()
+  const notify = vi.fn()
+  const firstRows = Array.from({ length: 20 }, (_, index) => ({
+    id: index + 1, name: `Teacher ${String(index + 1).padStart(2, '0')}`, subject: 'Maths',
+    email: `teacher${index + 1}@example.com`, phone: '0770000001', joined_date: '2026-12-20',
+    class_count: index === 0 ? 2 : 0,
+  }))
+  const lastRows = [{
+    id: 21, name: 'Target Teacher', subject: 'Science',
+    email: 'target@example.com', phone: '0770000021', joined_date: '2026-12-20', class_count: 3,
+  }]
+  const allRows = [...firstRows, ...lastRows]
+  let reassignBody = null
+
+  vi.stubGlobal('fetch', vi.fn((path, options = {}) => {
+    if (path === '/api/teachers/1/reassign-classes/' && options.method === 'POST') {
+      reassignBody = JSON.parse(options.body)
+      return Promise.resolve(Response.json({ reassigned: 2, teacher: 21, teacher_name: 'Target Teacher' }))
+    }
+    if (path === '/api/teachers/1/' && options.method === 'DELETE') {
+      return Promise.resolve(Response.json(
+        { detail: 'This teacher still has classes. Reassign those classes before deleting the teacher.' },
+        { status: 409 },
+      ))
+    }
+    if (path === '/api/teachers/?page=2&page_size=20') {
+      return Promise.resolve(Response.json({ count: 21, next: null, previous: '/api/teachers/?page=1&page_size=20', results: lastRows }))
+    }
+    if (path === '/api/teachers/?page=1&page_size=20') {
+      return Promise.resolve(Response.json({ count: 21, next: '/api/teachers/?page=2&page_size=20', previous: null, results: firstRows }))
+    }
+    return Promise.resolve(Response.json(allRows))
+  }))
+
+  render(<Teachers notify={notify} reload={vi.fn()} />)
+  expect((await screen.findByRole('heading', { name: 'Teacher directory' })).parentElement.textContent).toContain('21 records')
+  expect(within((await screen.findByText('Teacher 01')).closest('article')).getByText('2 assigned classes')).toBeTruthy()
+
+  await user.click(screen.getByRole('button', { name: 'Next' }))
+  expect(await screen.findByText('Target Teacher')).toBeTruthy()
+  expect(within(screen.getByText('Target Teacher').closest('article')).getByText('3 assigned classes')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Previous' }))
+
+  await user.click((await screen.findByText('Teacher 01')).closest('article').querySelector('.text-action'))
+  await user.click(await screen.findByRole('button', { name: 'Delete' }))
+  await user.click(screen.getByRole('button', { name: 'Delete record' }))
+
+  expect(await screen.findByText(/This teacher still has classes/)).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Reassign classes' }))
+  await user.selectOptions(screen.getByLabelText('Move all classes to'), '21')
+  await user.click(screen.getByRole('dialog').querySelector('.primary-button'))
+  await waitFor(() => expect(notify).toHaveBeenCalledWith('2 classes reassigned to Target Teacher'))
+  expect(reassignBody).toEqual({ teacher: 21 })
+  expect(screen.queryByText(/This teacher still has classes/)).toBeNull()
+})
+
+test('phone teaching controls meet 44px targets, readable focus and shared theme tokens', () => {
+  const css = readFileSync(resolve(process.cwd(), 'src/styles/app.css'), 'utf8').replace(/\s+/g, ' ')
+  const tokens = readFileSync(resolve(process.cwd(), 'src/styles/tokens.css'), 'utf8')
+
+  expect(css).toMatch(/\.text-action, \.danger-link, \.error-notice button \{ min-height: 44px/)
+  expect(css).toMatch(/\.text-action:focus-visible, \.danger-link:focus-visible, \.schedule-switch button:focus-visible, \.error-notice button:focus-visible \{ outline: 3px solid var\(--action-green\)/)
+  expect(tokens).toMatch(/--header-bg: #fff/)
+  expect(tokens).toMatch(/--action-green: #1f6b3a/)
+  expect(tokens).toMatch(/--font-sans:/)
 })

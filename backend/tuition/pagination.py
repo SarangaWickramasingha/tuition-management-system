@@ -26,11 +26,16 @@ def list_response(view, queryset, *, include_total=False):
         return Response(view.get_serializer(queryset, many=True).data)
 
     _validate_positive_int(query_params, "page", "1")
-    page_size = _validate_positive_int(query_params, "page_size", "20")
-    if page_size > Pages.max_page_size:
-        raise ValidationError({"page_size": f"Maximum {Pages.max_page_size}."})
+    pager_cls = getattr(view, "pagination_class", None) or Pages
+    default_page_size = getattr(pager_cls, "page_size", Pages.page_size)
+    max_page_size = max(getattr(pager_cls, "max_page_size", None) or Pages.max_page_size, default_page_size)
+    page_size = _validate_positive_int(query_params, "page_size", str(default_page_size))
+    if page_size > max_page_size:
+        raise ValidationError({"page_size": f"Maximum {max_page_size}."})
 
-    pages = Pages()
+    pages = pager_cls()
+    pages.page_size = page_size
+    pages.page_size_query_param = None
     rows = pages.paginate_queryset(queryset, view.request, view=view)
     result = pages.get_paginated_response(view.get_serializer(rows, many=True).data)
     if include_total:
