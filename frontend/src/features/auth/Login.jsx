@@ -5,7 +5,7 @@ import { Field } from '../../components/Common'
 function signInError(error) {
   if (error.status === 401) return { message: 'Incorrect username or password.', invalid: true }
   if (!error.status) return { message: 'Cannot reach the server. Check your connection and try again.' }
-  if (error.status === 429) return { message: error.payload?.detail || 'Too many attempts. Please try again later.' }
+  if (error.status === 429) return { message: error.retryAfter ? error.message : error.payload?.detail || 'Too many attempts. Please try again later.' }
   if (error.status === 403) return { message: error.payload?.detail || 'Could not verify this sign-in. Please try again.' }
   return { message: 'Sign-in is unavailable right now. Please try again.' }
 }

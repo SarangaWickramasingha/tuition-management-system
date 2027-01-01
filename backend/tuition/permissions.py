@@ -1,3 +1,5 @@
+from rest_framework.permissions import BasePermission
+
 from tuition.models.account import TeacherAccount
 
 
@@ -32,3 +34,37 @@ def access_for(user):
 
 def allows(user, key):
     return key in access_for(user)["permissions"]
+
+
+class OfficeAccess(BasePermission):
+    def has_permission(self, request, view):
+        return allows(request.user, "office")
+
+
+class ClassAccess(BasePermission):
+    """Linked teachers can read the scoped schedule. Office staff manage it."""
+
+    def has_permission(self, request, view):
+        permission = "classes.read" if view.action in {"list", "retrieve"} else "office"
+        return allows(request.user, permission)
+
+
+class SettingsAccess(BasePermission):
+    def has_permission(self, request, view):
+        return allows(request.user, "settings")
+
+
+class FeeAccess(BasePermission):
+    office_actions = {
+        "list", "retrieve", "create", "update", "partial_update", "destroy",
+        "tracker", "record_payment", "metadata",
+    }
+
+    def has_permission(self, request, view):
+        if view.action == "teacher_summary":
+            # The summary filters classes and payments by the linked teacher before aggregating.
+            access = access_for(request.user)
+            return "reports.all" in access["permissions"] or (
+                "reports.own" in access["permissions"] and access["teacher_id"] is not None
+            )
+        return view.action in self.office_actions and allows(request.user, "office")

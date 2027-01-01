@@ -1,23 +1,23 @@
-from io import StringIO
-from pathlib import Path
-import csv
-
 from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import connection
-from django.http import HttpResponse, FileResponse
+from django.db import transaction
+from django.http import FileResponse, HttpResponse
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from tuition.models import Class, FeeRecord, Student, SystemSettings
+from tuition.models import SystemSettings
+from tuition.observability import log_event
+from tuition.permissions import SettingsAccess
 from tuition.serializers import SystemSettingsSerializer
+from tuition.services.audit import record_event
+from tuition.services.exports import build_csv_export, open_sqlite_backup
 
 
 class SystemSettingsView(APIView):
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsAdminUser, SettingsAccess]
 
     def get(self, request):
         return Response(SystemSettingsSerializer(SystemSettings.get_solo()).data)
@@ -29,15 +29,44 @@ class SystemSettingsView(APIView):
         return self._update(request, partial=True)
 
     def _update(self, request, partial=False):
-        settings = SystemSettings.get_solo()
-        serializer = SystemSettingsSerializer(settings, data=request.data, partial=partial)
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
+        with transaction.atomic():
+            settings, _ = SystemSettings.objects.select_for_update().get_or_create(pk=1)
+            previous_rate = settings.commission_percentage
+            previous_currency = settings.currency
+            serializer = SystemSettingsSerializer(settings, data=request.data, partial=partial)
+            serializer.is_valid(raise_exception=True)
+            updated = serializer.save()
+
+            commission_changed = updated.commission_percentage != previous_rate
+            currency_changed = updated.currency != previous_currency
+            if commission_changed:
+                changes = {
+                    "commission_percentage": updated.commission_percentage,
+                    "previous_rate": previous_rate,
+                }
+                if currency_changed:
+                    changes["currency"] = updated.currency
+                record_event(
+                    actor=request.user,
+                    action="commission_updated",
+                    entity="SystemSettings",
+                    entity_id=updated.pk,
+                    changes=changes,
+                )
+            elif currency_changed:
+                record_event(
+                    actor=request.user,
+                    action="settings_updated",
+                    entity="SystemSettings",
+                    entity_id=updated.pk,
+                    changes={"currency": updated.currency},
+                )
+        log_event(request, "settings.updated", 200)
         return Response(serializer.data)
 
 
 class ChangeCredentialsView(APIView):
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsAdminUser, SettingsAccess]
 
     def post(self, request):
         user = request.user
@@ -75,47 +104,41 @@ class ChangeCredentialsView(APIView):
             user.username = new_username
         user.save()
         update_session_auth_hash(request, user)
+        log_event(request, "auth.credentials_changed", 200)
         return Response({"detail": "Admin credentials updated.", "username": user.get_username()})
 
 
 class SettingsExportView(APIView):
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsAdminUser, SettingsAccess]
 
     def get(self, request):
         export_type = request.query_params.get("type", "")
-        exports = {
-            "students": (Student.objects.order_by("full_name"), ("student_id", "full_name", "grade", "parent_phone", "address", "joined_date")),
-            "classes": (Class.objects.select_related("teacher").order_by("class_name"), ("class_name", "grade", "teacher__name", "day_of_week", "time", "end_time", "monthly_fee", "created_at")),
-            "fees": (FeeRecord.objects.select_related("student", "tuition_class").order_by("-year", "-month"), ("student__student_id", "student__full_name", "tuition_class__class_name", "month", "year", "amount", "status", "paid_date")),
-        }
-        if export_type not in exports:
-            raise ValidationError({"type": "Choose students, classes, or fees."})
-        queryset, fields = exports[export_type]
-        output = StringIO()
-        writer = csv.writer(output)
-        writer.writerow(fields)
-        for obj in queryset.iterator():
-            writer.writerow([self._resolve(obj, field) for field in fields])
-        response = HttpResponse("\ufeff" + output.getvalue(), content_type="text/csv; charset=utf-8")
-        response["Content-Disposition"] = f'attachment; filename="tuition-{export_type}.csv"'
+        try:
+            content, filename, content_type = build_csv_export(export_type)
+        except ValidationError:
+            log_event(request, "export.failed", 400)
+            raise
+        response = HttpResponse(content, content_type=content_type)
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
         return response
-
-    @staticmethod
-    def _resolve(obj, field):
-        value = obj
-        for part in field.split("__"):
-            value = getattr(value, part)
-        return value if value is not None else ""
 
 
 class DatabaseBackupView(APIView):
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsAdminUser, SettingsAccess]
 
     def get(self, request):
-        database = connection.settings_dict
-        if connection.vendor != "sqlite" or database.get("NAME") == ":memory:":
-            raise ValidationError({"detail": "Database backup download is available only when using a file-based SQLite database."})
-        path = Path(database["NAME"])
-        if not path.is_file():
-            raise ValidationError({"detail": "The SQLite database file was not found."})
-        return FileResponse(path.open("rb"), as_attachment=True, filename="tuition-database.sqlite3", content_type="application/x-sqlite3")
+        try:
+            stream, filename, content_type = open_sqlite_backup()
+        except ValidationError:
+            log_event(request, "backup.failed", 400)
+            raise
+        try:
+            return FileResponse(
+                stream,
+                as_attachment=True,
+                filename=filename,
+                content_type=content_type,
+            )
+        except Exception:
+            stream.close()
+            raise

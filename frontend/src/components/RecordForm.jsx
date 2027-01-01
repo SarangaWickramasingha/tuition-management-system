@@ -47,7 +47,7 @@ function parseServerErrors(error, fields) {
   return { fieldErrors, formError }
 }
 
-export function RecordForm({ title, initial, fields, onSave, onDelete, onClose, wide, recordName }) {
+export function RecordForm({ title, initial, fields, onSave, onDelete, onClose, wide, recordName, fallbackFocus }) {
   const [values, setValues] = useState(initial || {})
   const [errors, setErrors] = useState({})
   const [error, setError] = useState('')
@@ -113,12 +113,15 @@ export function RecordForm({ title, initial, fields, onSave, onDelete, onClose, 
     }
   }
 
+  const displayLabel = String(recordName || values.name || values.full_name || values.class_name || '').trim()
   const confirmMessage = confirm === 'delete'
-    ? `Are you sure you want to delete ${recordName || values.name || values.full_name || values.class_name || title}? This action cannot be undone.`
-    : `Are you sure you want to ${editing ? 'save changes to this record' : `add this new ${title.replace(/^(Add|Register)\s+/i, '').toLowerCase()}`}?`
+    ? `Are you sure you want to delete ${displayLabel || title}? This action cannot be undone.`
+    : editing
+      ? `Are you sure you want to save changes to ${displayLabel || 'this record'}?`
+      : `Are you sure you want to add ${displayLabel || `this new ${title.replace(/^(Add|Register)\s+/i, '').toLowerCase()}`}?`
 
   return <>
-    <Modal title={title} onClose={onClose} wide={wide}>
+    <Modal title={title} onClose={onClose} wide={wide} busy={saving} fallbackFocus={fallbackFocus}>
       <form onSubmit={submit} className="record-form" noValidate>
         <div className="form-grid">
           {fields.map(field => <Field key={field.name} label={field.label} className={field.wide ? 'span-2' : ''}>
@@ -137,13 +140,13 @@ export function RecordForm({ title, initial, fields, onSave, onDelete, onClose, 
             {errors[field.name] && <small className="field-error" role="alert">{errors[field.name]}</small>}
           </Field>)}
         </div>
-        {error && <p className="form-error">{error}</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
         <div className="form-footer">
-          {onDelete && <button type="button" className="danger-link" onClick={() => setConfirm('delete')}>Delete</button>}
-          <div className="form-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button compact">{editing ? 'Save changes' : 'Continue'}</button></div>
+          {onDelete && <button type="button" className="danger-link" disabled={saving} onClick={() => setConfirm('delete')}>Delete</button>}
+          <div className="form-actions"><button type="button" className="secondary-button" disabled={saving} onClick={onClose}>Cancel</button><button type="submit" className="primary-button compact" disabled={saving}>{editing ? 'Save changes' : 'Continue'}</button></div>
         </div>
       </form>
     </Modal>
-    {confirm && <ConfirmModal title={confirm === 'delete' ? 'Confirm deletion' : 'Confirm changes'} message={confirmMessage} confirmLabel={confirm === 'delete' ? 'Delete record' : editing ? 'Save changes' : 'Confirm and save'} danger={confirm === 'delete'} busy={saving} onConfirm={confirm === 'delete' ? confirmDelete : confirmSave} onCancel={() => setConfirm('')} />}
+    {confirm && <ConfirmModal title={confirm === 'delete' ? 'Confirm deletion' : 'Confirm changes'} message={confirmMessage} confirmLabel={confirm === 'delete' ? 'Delete record' : editing ? 'Save changes' : 'Confirm and save'} danger={confirm === 'delete'} busy={saving} fallbackFocus={fallbackFocus} onConfirm={confirm === 'delete' ? confirmDelete : confirmSave} onCancel={() => setConfirm('')} />}
   </>
 }

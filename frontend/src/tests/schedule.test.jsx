@@ -1,9 +1,11 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import Dashboard from '../features/dashboard/Dashboard'
-import Schedule, { overlapGroups, sortByStart } from '../features/dashboard/Schedule'
+import Schedule, { overlapGroups, sortByStart, weekDays } from '../features/dashboard/Schedule'
 import { clearResponseCache } from '../api/cache'
 import { colomboDateLabel, colomboWeekday } from '../utils/formatters'
 
@@ -23,7 +25,13 @@ const mondayClasses = [
 ]
 const tuesdayClass = makeClass(6, 'Tuesday', 'Tuesday Class', 'Grade 10', '09:00:00', '10:00:00', 'Alice')
 const todayClasses = mondayClasses.map((item, index) => ({ ...item, id: 10 + index, day_of_week: today }))
-const allClasses = [...mondayClasses, tuesdayClass, ...todayClasses]
+// Keep the two other days distinct even when the suite runs on Monday or Tuesday.
+const [otherDay, singleDay] = weekDays.filter(day => day !== today)
+const allClasses = [
+  ...mondayClasses.map(item => ({ ...item, day_of_week: otherDay })),
+  { ...tuesdayClass, day_of_week: singleDay },
+  ...todayClasses,
+]
 
 const dashboardData = {
   total_students: 2, total_teachers: 3, total_classes: 6,
@@ -41,7 +49,7 @@ function dashboardFetch(options = {}) {
     if (path.startsWith('/api/classes/')) {
       if (options.failSchedule) return Promise.resolve(Response.json({ detail: 'Schedule unavailable.' }, { status: 503 }))
       const day = new URL(path, 'http://localhost').searchParams.get('day')
-      return Promise.resolve(Response.json(day ? allClasses.filter(item => item.day_of_week === day) : allClasses))
+      return Promise.resolve(Response.json(day === today ? todayClasses : day ? allClasses.filter(item => item.day_of_week === day) : allClasses))
     }
     return Promise.resolve(Response.json([]))
   })
@@ -137,4 +145,56 @@ test('a failed schedule request leaves dashboard figures usable and retries clea
   await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }))
   expect(await screen.findByRole('heading', { name: 'Today’s classes' })).toBeTruthy()
   expect(screen.getByText('5 classes')).toBeTruthy()
+})
+
+test('simultaneous classes and a class crossing the old 21:00 boundary are all shown with exact counts', () => {
+  const boundaryClasses = [
+    makeClass(30, 'Monday', 'Crossing Maths', 'Grade 10', '20:45:00', '21:15:00', 'Alice'),
+    makeClass(31, 'Monday', 'Late Science', 'Grade 11', '21:30:00', '22:30:00', 'Ben'),
+    makeClass(32, 'Monday', 'Overlap A', 'Grade 9', '17:00:00', '18:30:00', 'Cara'),
+    makeClass(33, 'Monday', 'Overlap B', 'Grade 8', '17:30:00', '19:00:00', 'Dan'),
+    makeClass(34, 'Tuesday', 'Tuesday Class', 'Grade 10', '09:00:00', '10:00:00', 'Eve'),
+  ]
+
+  const { rerender } = render(<Schedule classes={boundaryClasses} today="Monday" view="today" />)
+  let section = screen.getByRole('region', { name: 'Class schedule' })
+  expect(screen.getByText('4 classes')).toBeTruthy()
+  expect(within(section).getByText('20:45–21:15')).toBeTruthy()
+  expect(within(section).getByText('21:30–22:30')).toBeTruthy()
+  expect(within(section).getByText('Overlapping classes')).toBeTruthy()
+  for (const item of boundaryClasses.filter(row => row.day_of_week === 'Monday')) {
+    expect(within(section).getByText(item.class_name)).toBeTruthy()
+  }
+
+  rerender(<Schedule classes={boundaryClasses} today="Monday" view="week" />)
+  section = screen.getByRole('region', { name: 'Class schedule' })
+  expect(screen.getByText('5 classes')).toBeTruthy()
+  for (const item of boundaryClasses) {
+    expect(within(section).getByText(item.class_name)).toBeTruthy()
+  }
+})
+
+test('an early lesson and its teacher are visible text, with keyboard order and phone styles intact', async () => {
+  const user = userEvent.setup()
+  const onViewChange = vi.fn()
+  render(<Schedule classes={mondayClasses} today="Monday" view="today" onViewChange={onViewChange} />)
+
+  const lesson = screen.getByText('Dawn Maths').closest('.calendar-class')
+  expect(lesson.textContent).toContain('06:30–07:30')
+  expect(lesson.textContent).toContain('Dawn Maths')
+  expect(within(lesson).getByText('Alice').tagName).toBe('SMALL')
+
+  const controls = screen.getByRole('group', { name: 'Schedule view' })
+  await user.tab()
+  expect(controls.contains(document.activeElement)).toBe(true)
+  expect(document.activeElement.textContent).toBe('Today')
+  await user.tab()
+  expect(document.activeElement.textContent).toBe('Week')
+  await user.keyboard('{Enter}')
+  expect(onViewChange).toHaveBeenCalledWith('week')
+
+  const css = readFileSync(resolve(process.cwd(), 'src/styles/app.css'), 'utf8').replace(/\s+/g, ' ')
+  expect(css).toMatch(/@media\(max-width:767px\) \{ \.week-columns \{ display: grid; grid-template-columns: 1fr; min-width: 0/)
+  expect(css).toContain('@media(max-width:380px)')
+  expect(css).toContain('@media(prefers-reduced-motion:reduce)')
 })

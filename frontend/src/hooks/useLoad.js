@@ -1,20 +1,23 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { subscribeToCacheUpdates } from '../api'
 
 export function useLoad(loader, deps = []) {
   const [data, setData] = useState(() => loader.getCachedData?.() ?? null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(() => loader.getCachedData?.() == null)
+  const latest = useRef(0)
 
   const run = useCallback(async () => {
-    if (loader.getCachedData?.() == null) setBusy(true)
+    const current = ++latest.current
+    setBusy(loader.getCachedData?.() == null)
     setError('')
     try {
-      setData(await loader())
+      const result = await loader()
+      if (latest.current === current) setData(result)
     } catch (loadError) {
-      setError(loadError.message)
+      if (latest.current === current) setError(loadError.message)
     } finally {
-      setBusy(false)
+      if (latest.current === current) setBusy(false)
     }
   }, [loader, ...deps])
 
@@ -28,6 +31,10 @@ export function useLoad(loader, deps = []) {
     })
   }, [loader])
 
-  useEffect(() => { run() }, [run])
+  useEffect(() => {
+    setData(loader.getCachedData?.() ?? null)
+    run()
+    return () => { latest.current += 1 }
+  }, [run])
   return { data, error, busy, run }
 }
