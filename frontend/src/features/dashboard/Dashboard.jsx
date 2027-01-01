@@ -2,12 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../../api'
 import { ActionLink, EmptyState, ErrorNotice, PageHeading, StatusBadge, Table } from '../../components/Common'
+import { MobileRecord } from '../../components/MobileRecord'
 import { ConfirmPayment } from '../fees/FeeDialogs'
 import { useLoad } from '../../hooks/useLoad'
+import { useIsPhone } from '../../hooks/useIsPhone'
 import { amountLabel, billing, colomboDateLabel, colomboWeekday, money } from '../../utils/formatters'
 import Schedule from './Schedule'
+import './dashboard.css'
 
 export default function Dashboard({ notify }) {
+  const isPhone = useIsPhone()
   const navigate = useNavigate()
   const { data, error, busy, run } = useLoad(api.dashboard)
   const today = colomboWeekday()
@@ -40,23 +44,28 @@ export default function Dashboard({ notify }) {
     run()
   }
 
+  function markPaid(fee) {
+    return <ActionLink onClick={() => setPendingFee(fee)}>Mark paid</ActionLink>
+  }
+
   return <>
     <PageHeading title="Office overview" description={colomboDateLabel()} action="Open fee tracker" onAction={() => navigate('/fees')} />
     {error ? <ErrorNotice error={error} onRetry={run} /> : busy || !data ? <EmptyState>Loading dashboard…</EmptyState> : <>
+      <section className="collection-card dashboard-balance">
+        <div>
+          <h2>{money(data.unpaid_amount)} outstanding</h2>
+          {data.total_fees_count > 0
+            ? <><p>{data.paid_fees_count} of {data.total_fees_count} recorded fees paid</p><p>{money(data.paid_amount)} collected</p></>
+            : <p>No fees recorded yet.</p>}
+        </div>
+        {data.total_fees_count > 0 && <div className="fee-completion" role="progressbar"
+          aria-label="Recorded fees paid" aria-valuemin={0} aria-valuemax={100} aria-valuenow={ratio}
+          style={{ '--paid': `${ratio}%` }}><span>{ratio}%</span></div>}
+      </section>
       <div className="stat-grid">
         {[['Students', data.total_students], ['Teachers', data.total_teachers], ['Classes', data.total_classes], ['Unpaid fees', data.unpaid_fees_count]].map(([label, value]) =>
           <article className="stat-card" key={label}><span>{label}</span><strong>{value}</strong></article>)}
       </div>
-      <section className="collection-card">
-        <div>
-          <h2>Fee collection</h2>
-          <p>{data.paid_fees_count} of {data.total_fees_count} recorded fees paid{data.total_fees_count > 0 && ` (${ratio}%)`}</p>
-        </div>
-        <div className="collection-data">
-          <div><strong>{money(data.paid_amount)} paid</strong><strong>{money(data.unpaid_amount)} outstanding</strong></div>
-          <div className="progress"><span style={{ width: `${ratio}%` }} /></div>
-        </div>
-      </section>
     </>}
     <Schedule
       classes={schedule.data}
@@ -73,16 +82,22 @@ export default function Dashboard({ notify }) {
         <h2 ref={unpaidHeading} tabIndex={-1}>Unpaid fees ({data.unpaid_fees_count})</h2>
         <ActionLink onClick={() => navigate('/fees?status=Unpaid')}>Review unpaid fees</ActionLink>
       </div>
-      {data.unpaid_fees.length
-        ? <Table headers={['Student', 'Class', 'Billing period', 'Amount (LKR)', 'Status', 'Action']}>
+      {data.unpaid_fees.length === 0
+        ? data.total_fees_count > 0 && <EmptyState>No recorded fees are outstanding.</EmptyState>
+        : isPhone ? <div className="dashboard-fee-records">
+          {data.unpaid_fees.map(fee => <MobileRecord key={fee.id} title={fee.student_name}
+            subtitle={fee.class_name} badge={<StatusBadge status={fee.status} />}
+            fields={[[ 'Billing period', billing(fee)], ['Amount', money(fee.amount)]]}
+            action={markPaid(fee)} />)}
+        </div>
+        : <Table headers={['Student', 'Class', 'Billing period', 'Amount (LKR)', 'Status', 'Action']}>
           {data.unpaid_fees.map(fee => <tr key={fee.id}>
             <td className="strong">{fee.student_name}</td><td>{fee.class_name}</td><td>{billing(fee)}</td>
             <td className="strong">{amountLabel(fee.amount)}</td>
             <td><StatusBadge status={fee.status} /></td>
-            <td><ActionLink onClick={() => setPendingFee(fee)}>Mark paid</ActionLink></td>
+            <td>{markPaid(fee)}</td>
           </tr>)}
-        </Table>
-        : <EmptyState>No recorded fees are outstanding.</EmptyState>}
+        </Table>}
     </>}
     {pendingFee && <ConfirmPayment fee={pendingFee} onSaved={paymentSaved} onClose={() => setPendingFee(null)} />}
   </>

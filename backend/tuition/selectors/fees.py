@@ -1,10 +1,27 @@
 import re
+from decimal import Decimal
 
-from django.db.models import Q
+from django.db.models import Count, Q, Sum
 from rest_framework.exceptions import ValidationError
 
 from tuition.models import FeeRecord
 from tuition.permissions import allows
+from tuition.serializers import FeeRecordSerializer
+
+
+def balance_fields(fees):
+    paid = fees.filter(status=FeeRecord.Status.PAID).aggregate(
+        count=Count("pk"), amount=Sum("amount", default=Decimal("0.00")),
+    )
+    unpaid = list(fees.filter(status=FeeRecord.Status.UNPAID).select_related("student", "tuition_class"))
+    return {
+        "paid_fees_count": paid["count"],
+        "unpaid_fees_count": len(unpaid),
+        "total_fees_count": paid["count"] + len(unpaid),
+        "paid_amount": paid["amount"],
+        "unpaid_amount": sum((fee.amount for fee in unpaid), Decimal("0.00")),
+        "unpaid_fees": FeeRecordSerializer(unpaid, many=True).data,
+    }
 
 
 def fee_queryset(user, params):

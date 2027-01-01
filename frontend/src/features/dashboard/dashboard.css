@@ -1,0 +1,62 @@
+.collection-card.dashboard-balance {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.dashboard-balance > :first-child {
+  grid-column: 1;
+}
+
+.dashboard-fee-records {
+  display: grid;
+  gap: 12px;
+}
+
+.dashboard-balance .fee-completion {
+  grid-column: 2;
+  width: 90px;
+  aspect-ratio: 1;
+  padding: 8px;
+  border-radius: 50%;
+  background: conic-gradient(var(--lime) var(--paid), #71968b 0);
+  display: grid;
+}
+
+.fee-completion span {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #163e35;
+  color: white;
+  font-weight: 700;
+}
+
+@media (max-width: 767px) {
+  .collection-card.dashboard-balance {
+    min-height: auto;
+    gap: 12px;
+    padding: 18px 16px;
+  }
+
+  .collection-card.dashboard-balance h2 {
+    font-size: clamp(16px, 4.8vw, 21px);
+    line-height: 1.2;
+  }
+
+  .collection-card.dashboard-balance p {
+    font-size: 13px;
+    line-height: 1.4;
+  }
+
+  .dashboard-balance .fee-completion {
+    width: clamp(56px, 18vw, 76px);
+    padding: 6px;
+  }
+
+  .fee-completion span {
+    font-size: 13px;
+  }
+}

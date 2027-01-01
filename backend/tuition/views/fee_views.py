@@ -9,6 +9,7 @@ from rest_framework.response import Response
 
 from . import reports
 from tuition.models import Class, FeeRecord, Student
+from tuition.observability import log_event
 from tuition.serializers import FeeRecordSerializer
 from tuition.permissions import allows
 from tuition.pagination import list_response
@@ -59,6 +60,7 @@ class FeeRecordViewSet(viewsets.ModelViewSet):
                     paid_date=proposed.get("paid_date"), clock=timezone.localdate,
                 )
             except PaymentConflict as exc:
+                log_event(request, "fee.payment_conflict", 409)
                 return Response({"detail": str(exc), "current": self.get_serializer(exc.current).data}, status=409)
             return Response(self.get_serializer(row).data)
         if instance.status == FeeRecord.Status.PAID:
@@ -130,5 +132,6 @@ class FeeRecordViewSet(viewsets.ModelViewSet):
                     actor=request.user, fee_id=record.pk, paid_date=None, clock=timezone.localdate,
                 )
             except PaymentConflict as exc:
+                log_event(request, "fee.payment_conflict", 409)
                 return Response({"detail": str(exc), "current": FeeRecordSerializer(exc.current).data}, status=409)
         return Response(FeeRecordSerializer(record).data)

@@ -73,13 +73,24 @@ test('cancel returns to the opener and a successful retry focuses Status when th
 
 test('dashboard moves focus to the refreshed unpaid count after settlement', async () => {
   const user = userEvent.setup()
-  const totals = { total_fees_count: 1, paid_amount: 0, unpaid_amount: 3000 }
-  api.dashboard.mockResolvedValueOnce({ ...totals, unpaid_fees_count: 1, unpaid_fees: [unpaid] })
-    .mockResolvedValueOnce({ ...totals, unpaid_fees_count: 0, unpaid_fees: [] })
+  const totals = { total_fees_count: 1 }
+  api.dashboard.mockResolvedValueOnce({ ...totals, paid_fees_count: 0, paid_amount: 0, unpaid_amount: 3000, unpaid_fees_count: 1, unpaid_fees: [unpaid] })
+    .mockResolvedValueOnce({ ...totals, paid_fees_count: 1, paid_amount: 3000, unpaid_amount: 0, unpaid_fees_count: 0, unpaid_fees: [] })
   request.mockResolvedValueOnce({ ...unpaid, status: 'Paid' })
   render(<MemoryRouter><Dashboard notify={vi.fn()} /></MemoryRouter>)
   await user.click(await screen.findByRole('button', { name: 'Mark paid' }))
   await user.click(screen.getByRole('button', { name: 'Confirm payment' }))
   const heading = await screen.findByRole('heading', { name: 'Unpaid fees (0)' })
   await waitFor(() => expect(document.activeElement).toBe(heading))
+  expect(screen.getByRole('progressbar', { name: 'Recorded fees paid' }).getAttribute('aria-valuenow')).toBe('100')
+})
+
+test('dashboard distinguishes no records from fully collected fees', async () => {
+  api.dashboard.mockResolvedValueOnce({
+    total_fees_count: 0, paid_fees_count: 0, unpaid_fees_count: 0, paid_amount: 0, unpaid_amount: 0, unpaid_fees: [],
+  })
+  render(<MemoryRouter><Dashboard notify={vi.fn()} /></MemoryRouter>)
+  await screen.findByText('No fees recorded yet.')
+  expect(screen.queryByRole('progressbar')).toBeNull()
+  expect(screen.queryByText('No recorded fees are outstanding.')).toBeNull()
 })

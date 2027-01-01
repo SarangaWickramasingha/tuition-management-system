@@ -13,6 +13,7 @@ import { ConfirmDialog, Dialog } from '../../components/Dialog'
 import { MobileRecord } from '../../components/MobileRecord'
 import PageControls from '../../components/PageControls'
 import { useLoad } from '../../hooks/useLoad'
+import { useIsPhone } from '../../hooks/useIsPhone'
 import { usePagedList } from '../../hooks/usePagedList'
 import FeeHistory from './FeeHistory'
 import {
@@ -23,27 +24,6 @@ import {
   patchStudent,
 } from './studentApi'
 import './students.css'
-
-const PHONE_MEDIA_QUERY = '(max-width: 767px)'
-
-function useIsPhone() {
-  const [isPhone, setIsPhone] = useState(() => (
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia(PHONE_MEDIA_QUERY).matches
-      : false
-  ))
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
-    const media = window.matchMedia(PHONE_MEDIA_QUERY)
-    const update = event => setIsPhone(event.matches)
-    setIsPhone(media.matches)
-    media.addEventListener?.('change', update)
-    return () => media.removeEventListener?.('change', update)
-  }, [])
-
-  return isPhone
-}
 
 const phonePattern = /^\+?[0-9][0-9\s-]*$/
 const studentIdPattern = /^[A-Za-z0-9_-]+$/

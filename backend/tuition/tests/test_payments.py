@@ -70,9 +70,13 @@ class ChargeCreationTests(APITestCase):
         fee_id = created.data["id"]
         first = self.client.patch(f"/api/fees/{fee_id}/", {"status": "Paid", "paid_date": "2026-12-21"}, format="json")
         retry = self.client.patch(f"/api/fees/{fee_id}/", {"status": "Paid", "paid_date": "2026-12-21"}, format="json")
-        conflict = self.client.patch(f"/api/fees/{fee_id}/", {"status": "Paid", "paid_date": "2026-12-22"}, format="json")
+        with self.assertLogs("tuition.events", level="INFO") as events:
+            conflict = self.client.patch(f"/api/fees/{fee_id}/", {"status": "Paid", "paid_date": "2026-12-22"}, format="json")
         self.assertEqual([first.status_code, retry.status_code, conflict.status_code], [200, 200, 409])
         self.assertEqual(conflict.data["current"]["paid_date"], "2026-12-21")
+        self.assertEqual([(entry.event_code, entry.http_status) for entry in events.records], [
+            ("fee.payment_conflict", 409),
+        ])
         self.assertEqual(AuditEvent.objects.filter(action="fee.paid", entity_id=str(fee_id)).count(), 1)
 
     def test_audit_failure_rolls_payment_back(self):
@@ -170,3 +174,13 @@ class FeeRegisterPagingTests(APITestCase):
             with self.subTest(query=query):
                 response = self.client.get(f"/api/fees/?{query}&page=1&page_size=20")
                 self.assertEqual(response.status_code, 400)
+
+    def test_dashboard_includes_unpaid_fees_beyond_the_register_page(self):
+        register = self.client.get("/api/fees/?status=Unpaid&page=1&page_size=10")
+        dashboard = self.client.get("/api/dashboard/")
+        self.assertEqual(register.status_code, 200)
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertEqual(len(register.data["results"]), 10)
+        self.assertEqual(len(dashboard.data["unpaid_fees"]), 55)
+        self.assertEqual(dashboard.data["unpaid_fees_count"], 55)
+        self.assertEqual(dashboard.data["unpaid_amount"], Decimal("5500.00"))

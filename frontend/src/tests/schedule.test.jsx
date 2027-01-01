@@ -40,7 +40,7 @@ const dashboardData = {
 }
 
 function collectionText() {
-  return screen.getByRole('heading', { name: 'Fee collection' }).closest('section').textContent
+  return screen.getByRole('heading', { name: /outstanding/ }).closest('section').textContent
 }
 
 function dashboardFetch(options = {}) {
